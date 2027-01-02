@@ -15,6 +15,7 @@ from typing import Any
 from ..sim_batch_plan import print_dry_run_plan_line
 from ._stdout_encoding import escaped
 from .sim_measurement_text import print_diagnostic
+from .sim_service_args import print_estimate_text
 from .sim_unit_select_text import print_dry_run_unit_selection
 
 
@@ -36,6 +37,7 @@ def print_dry_run_text(report: dict[str, Any]) -> None:
     for item in report.get("staged_includes", ()):
         print(_stage_row(item, "include"))
     print_dry_run_plan_line(report)
+    print_estimate_text(report)
     if report.get("request_sha256"):
         # The line `--job-status` prints for a job of this request (#12423).
         print(f"  request_sha256: {report['request_sha256']}")

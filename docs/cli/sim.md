@@ -351,7 +351,8 @@ this document (and the code) win.
   `limit` and `pool_error_counts`. A terminal error still exits 1.
   Request validation, destination conflicts and lock refusals during setup
   leave existing reports intact. An error is saved once the run has started
-  work: running its first unit, writing to the batch fleet, provisioning a
+  work: running its first unit, writing to the batch fleet, submitting to the
+  launch service, provisioning a
   remote host, or attaching to a verified job. An `engine_version` refusal of a
   deck report that `--resume` assembled wholly from verified records is saved
   too. Choose a destination distinct from the run's recovery files, such as
@@ -1843,9 +1844,14 @@ JSON, in the same corner order**, for the same request; the backend only
 changes how fast (and where) the sweep runs. An unsupported name is an
 application error (exit 1), exactly like an unsupported `engine`.
 
-Every backend also accepts **deck-list requests** (a request with a `decks`
-list — pre-composed caller-owned decks transported, not re-composed; see
-"Pre-composed decks" below), with the same backend semantics.
+Every backend except `batch-service` also accepts **deck-list requests** (a
+request with a `decks` list — pre-composed caller-owned decks transported,
+not re-composed; see "Pre-composed decks" below), with the same backend
+semantics.
+
+`batch-service` runs a corner request on the batch fleet through the fleet's
+launch service, so the submitting host holds no cloud credential; see
+[Batch service backend](#batch-service-backend).
 
 **Host default — `$KLT_SIM_BACKEND`.** Precedence is `--backend` >
 `request.backend` > `$KLT_SIM_BACKEND` > `local`. A fleet host that must not
@@ -9793,6 +9799,282 @@ preloaded in `environment.osdi_preload[]`. For a batch run, compare the
 expected digests to `environment.remote.runner_osdi_preload` from the
 worker that performed the simulation. A client-machine preflight describes
 only that client's install. [Verification and pin-file format](pdk.md#klt-pdk-osdi)
+
+## Batch service backend
+
+`--backend batch-service` (or `request.backend`, or `$KLT_SIM_BACKEND`) runs
+the same job on the same batch fleet as `batch`, through the fleet's launch
+service. The submitting host holds no cloud credential: `klt sim` runs no
+`aws` command and no launch script. It asks the service, the service decides
+whether the request may run and charges it to the requesting repository's
+monthly compute budget, and the fleet's own launcher starts the instance.
+`batch` is unchanged and remains available.
+
+**Settings.** Both are read from the environment and are required:
+
+| Variable | Meaning |
+|----------|---------|
+| `KLT_BATCH_SERVICE_URL` | The launch service's URL. `https` only (plain `http` is accepted for a loopback address, for tests). |
+| `KLT_BATCH_SERVICE_KEY_FILE` | Path of a file holding this host's key for the service. The file must be readable by its owner only (`chmod 600`). The key is read into memory and sent in a request header; it is never put on a command line, printed or included in an error. |
+
+A missing setting, an unreadable key file or one other users can read fails
+with `error.code: "batch_service_unconfigured"` before any network call.
+
+**Who the run is charged to.** Every submission names a repository and an
+issue or pull request in it:
+
+- `--repo OWNER/NAME`, else `$LOOM_REPO`, else the `origin` remote of the
+  request's directory.
+- `--issue NUMBER`, else `$LOOM_ISSUE`. There is no fallback: without one the
+  run fails with `batch_service_issue_required` before any network call.
+
+The service checks that this host has a live dispatch on that issue. If the
+check fails the request is refused and nothing is held or launched:
+`batch_binding_no_live_dispatch` (no live dispatch of this host on the issue)
+or `batch_binding_issue_not_found` (no such issue in that repository).
+
+**The hold, shown before submitting.** Before it accepts a request the
+service holds the most the run could cost against the repository's budget:
+
+```text
+kill_seconds = max_seconds + kill margin
+per attempt  = ceil(hourly rate of the shape x kill_seconds / 3600)
+hold         = attempts allowed x per attempt
+```
+
+`max_seconds` is the job's bound (`batch.job_timeout_s`, else
+`options.timeout_s` x units + 120 s), which the service enforces by stopping
+the job. Attempts allowed is `batch.max_launch_attempts`, else the service's
+default, never above its maximum. `klt sim` reads the rates from the service,
+computes the same figure and prints it on stderr before it submits:
+
+```text
+klt sim: batch-service: the job (12 unit(s), bound 1560s) holds up to $1.96 of the repo's monthly compute budget (2 attempts x $0.98; shape sim, killed at 2460s)
+```
+
+`--estimate-only` validates the request as `--dry-run` does, prints that
+figure and exits without submitting anything. It needs the two settings but
+no issue. It is a usage error (exit 2) with a mode it does not estimate, such
+as `--regrade`, `--check`, `--compare-decks`, `--batch-set`, `--list-jobs` or
+`--op-lint`. In JSON the dry-run report gains `batch_service.estimate`, with
+`hold_usd_micros` (integer millionths of a dollar) and one entry per job.
+When the run ends, what was held beyond the actual cost is released.
+
+**Budget refusal.** If the hold does not fit what is left of the month's
+budget the service refuses the request, records the refusal on the issue, and
+`klt sim` fails with `error.code: "batch_budget_exceeded"`. The message names
+the repository, the month and the totals; `error.details.budget` carries them
+as numbers. It is not retried, and `--wait-for-capacity` does not apply to it:
+waiting does not free budget.
+
+**Splitting.** One request carries a limited number of units and its bound
+must fit the shape's longest job. A run over either limit is sent as several
+balanced jobs, each with its own hold, and the results are merged in unit
+order. `remote.hosts` / `--hosts` sets the least number of jobs,
+`batch.max_units_per_job` / `--max-units-per-job` the most units in one, and
+`batch.max_concurrent_jobs` / `--max-concurrent-jobs` how many are staged,
+queued or running at once. All of them simulate the netlist as it was read
+when the run started. `options.max_workers` / `--max-workers` reaches each
+job, as on `batch`. A single unit, or a `batch.job_timeout_s`,
+whose own bound exceeds the shape's longest job is bounded there, with a
+notice; `batch.image_profile: "simlong"` selects the longer shape.
+`batch.max_job_seconds` / `$KLT_BATCH_MAX_JOB_SECONDS` sets a lower ceiling
+than the shape's, never a higher one. With `batch.job_ceiling_check` set to
+`"enforce"` or `"split"` a run over the ceiling is refused with
+`batch_job_ceiling_exceeded` instead, before anything is submitted. That also
+applies to a job that would replace one an earlier run left open. The earlier
+request keeps its original bound. If a replacement changes the bound or
+hold, the client prints the revised estimate before submitting it, including
+the new total for a split run.
+
+The service can grant a new admission when a request expires before launch.
+The client checks the current ceiling before asking for another admission.
+If the original bound is now too high, even `"warn"` cannot shorten it under
+the same ID. The client returns `batch_job_ceiling_exceeded` and keeps the ID.
+You can still collect a job that ran under the original bound.
+
+Under a concurrency limit each job is submitted when its turn comes, because
+its queue deadline runs from the submission. Jobs an earlier run left with the
+fleet take up the limit first, whatever their place in the unit order. The
+client reads their current states before reserving any more budget. Replaying
+a missing or expired request waits for a free slot, even when the client
+needs to settle that request before replacing changed inputs. A staged job
+that has to wait and has yet to be marked ready is withdrawn and submitted
+again at its turn.
+
+The limit counts jobs the fleet may be running, not only those the client
+still watches. If the client loses a job whose request is not over, no further
+job of the run is started; the report marks the rest errored and the next run
+continues from there. A budget or repository refusal met when a job's turn
+comes stops the run with that refusal's own code, and the jobs already
+finished are collected again by the next run. Without a limit every job is
+submitted before any is started, so such a refusal launches nothing: requests
+this command was just granted are withdrawn, and those of an earlier run are
+left alone. The client compares admission numbers across retries, so a lost
+acceptance reply does not hide a new hold.
+
+**Waiting for capacity.** Every request queues until the fleet has room, so
+there is always a wait: `--wait-for-capacity`, `batch.capacity_wait_s` or
+`$KLT_BATCH_CAPACITY_WAIT_S` sets it, and unset or `0` takes the service's
+default. A wait that runs out fails with the codes `batch` uses:
+`batch_no_capacity` when the fleet found no Spot capacity,
+`batch_concurrency_cap` when its shared headroom stayed in use. The service
+ends a request it has not launched by the queue deadline. If the client's own
+wait runs out first, it sends no cancel, because the fleet may have started
+the job since the last read. The message says the request may still run, the
+job ID is kept, and the next run re-attaches to it. The same holds for a job
+whose inputs were marked ready but that never left staging.
+
+Only time spent queued counts, and only until an instance has been started for
+the job. An attempt the service grants and takes back returns the request to
+the queue. Once an attempt was paid for, a reclaimed job's retry belongs to
+the service: the client waits for it as `batch` waits for a relaunch
+(`batch.interrupted_grace_s`) and never withdraws it. If the service cannot
+say within `batch.poll_timeout_s` whether a launch happened, the run fails
+with `batch_service_launch_unconfirmed` and keeps the job ID.
+
+**Inputs and outputs** travel by short-lived presigned URLs the service
+relays: one upload per input, bound to that input's name and size, and one
+download per output. A URL that has expired or that the store refuses is
+replaced by asking the service again, so a run whose transfers take longer
+than one URL lives still completes. Each failed upload is reported to the
+service by its status and error code only, and is retried with the next set of
+URLs, up to four times. No URL is printed or logged.
+
+If the acknowledgement that inputs are ready is lost, the job may already
+be running. The client reads the same admission again. If readiness is
+still uncertain, it stops and keeps the job ID without requesting a cancel.
+
+The fleet can report a finished job while the service still shows an active
+request. `klt sim` waits for the service to confirm termination before it
+asks for outputs. It collects the files of the paid attempt with the highest
+number and ignores partial files from earlier ones. A missing, malformed or
+ambiguous attempt history or invalid billing fields cause
+`batch_service_bad_response`. The client keeps the job ID. If the service replies
+`outputs_unavailable`, the client retries within its usual retry limit.
+If the files cannot be fetched, for whatever reason, the command fails and the
+job ID is kept for another run. That includes a job that failed or timed out:
+its files may hold the result.
+
+**The service decides how a job ended.** A cancel recorded before the request
+closed stands even if the job had finished: the command fails with
+`batch_job_cancelled`, and the next run is a new request. A job killed at its
+bound is a timeout whatever it last reported. A job that used up its launch
+attempts (`batch_launch_attempts_exhausted`) or that the fleet refused to
+launch (`batch_service_launch_refused`) is reported as failed, and the same
+command does not buy another attempt on the way to reporting it, even when an
+earlier run lost contact before the job ended. Once it is reported, the next
+run submits a new job.
+
+**A failing measurement is a result.** The service reports a job whose
+`klt sim` found a failing or errored corner only as `failed`. `klt sim` then
+reads the job's own report. A complete report that explains the nonzero
+exit supplies the result. Before merging any job's results, the client
+checks for exactly one gradable row per requested corner ID in that job
+and unique measurement names within each row. Every measurement the request
+asks for must be there unless the row is an error. Values and margins must be
+finite numbers or `null`, and grading each value against the request's limits
+must give the reported verdict and margin. A `null` value passes only where
+the request allows it (`optional`, `on_unreached: "null"`, or a margin metric
+without a crossing). For a failed job the client also checks
+that grading the rows reproduces the reported verdict. A contradictory
+verdict or an invalid row makes that job an error and leaves the run's IDs
+available for another collection.
+
+**Re-running the same command** re-attaches instead of submitting twice. Each
+run not yet seen to finish is kept in `<outdir>/batch-service-requests.json`
+with its job IDs and the exact requests posted. The same request run again
+from the same output directory finds them even if the capitalization of
+the repository name changes. When replay is needed, the client sends the
+original body unchanged, including the repository spelling, estimate and wait.
+
+- **Ctrl-C or SIGTERM** while jobs are staged, queued or running ends the
+  command with `batch_client_interrupted` and leaves the requests with the
+  service. A run split into several jobs stops as a whole: nothing more is
+  uploaded, marked ready or submitted, no partial report is written, and every
+  ID is kept, those of finished jobs included.
+- A run split into several jobs keeps every ID until the whole result is in.
+  If one job is lost, the next run collects the finished ones again and does
+  not run them again.
+- The IDs are dropped only once the report is written (`report.json` or
+  `--report-out`, and stdout) or, from Python, once the run returns it.
+  A regrade keeps its IDs through publication of `regrade.json`, any
+  explicit `--report-out` and stdout.
+  Missing stdout or a closed pipe keeps the IDs and preserves the verdict's
+  exit code. If the report cannot be written, or the result is refused, a notice
+  says the IDs stay on record. The same command then collects the result
+  again and runs nothing. To run the jobs anew, use another output directory.
+- Settings that only steer the client do not make it a different run:
+  `poll_interval_s`, `poll_timeout_s`, `interrupted_grace_s`,
+  `capacity_wait_s`, `max_concurrent_jobs` and `job_ceiling_check`. Nor does
+  the order of the keys in the request file. Changing `max_job_seconds` or
+  `max_units_per_job` keeps the recorded jobs as they were posted; if one is
+  over the new limit, the client can still collect it but asks for no new
+  admission (`batch_job_ceiling_exceeded`). Neither do
+  the `batch` settings this backend has no use for, such as
+  `capacity_retries`, `launch_timeout_s`, `bucket` and `region`.
+- If the inputs have changed since, the earlier request is withdrawn first and
+  the new one is submitted only once the service confirms the earlier one
+  ended. An earlier request that expired is sent once more first, because the
+  service may hold budget for it that it does not show. A budget refusal of
+  that request ends the run with `batch_budget_exceeded`. One that is already
+  running, waiting for a retry it has paid for, or expired with its budget not
+  yet released, fails the command with `batch_service_request_open`: wait for
+  it or cancel it.
+- `--report-out` cannot name this file, or a file of this name in any other
+  directory (`sim_report_out_collision`). The reservation covers dry runs,
+  estimates, local deck and command lists sharing the directory, `--regrade`
+  (an empty selection included) and the aggregate report of a `--batch-set`.
+- The file must be readable, and writable, before anything is submitted, and
+  each request in it must be unaltered and charge the repository and issue the
+  run is for: otherwise the run fails with `batch_service_record_unusable`.
+  Restore it, or move it away once the requests it names are finished or
+  cancelled.
+- A changed request is a different run. Requests the output directory still
+  records for another run are named in a notice.
+
+**Cancel.** `klt sim --cancel JOB_ID --backend batch-service` looks up the
+current admission for that ID and asks the service to cancel it. It prints
+`cancel recorded` only after the service acknowledges that job's cancel.
+The fleet's launcher handles stopping the job.
+A shard map or set manifest lists jobs of the `batch` backend only, so
+`--cancel <dir>/batch-shards.json` and `--cancel <dir>/set-manifest.json` go to
+the fleet even where `$KLT_SIM_BACKEND` is `batch-service`. They need the access
+`batch` needs, and are a usage error (exit `2`) with `--backend batch-service`.
+
+An expired request can be admitted again under the same ID. Every change
+names the admission it applies to. If the service reports
+`admission_changed`, the client reads the request again and stops. It leaves
+the new admission alone. Run the same command again to re-attach, or repeat
+the cancel command if you want to cancel the new admission.
+
+**Retries.** Answers that mean "not now" (the service could not confirm the
+request was stored, could not verify the binding, or could not read the
+budget) and lost connections are retried with the same job ID, a bounded
+number of times. Every other refusal is final: `batch_service_refused`, with
+the service's error name in the message. Any other text the service sends is
+not repeated.
+
+**Not served yet.** These are refused by name on `batch-service`: deck-list
+and command-list requests, `--resume`, `--attach`, `--submit-only`,
+`--reuse-matching` and `batch.capacity: "on-demand"`.
+
+**As a host default.** `$KLT_SIM_BACKEND=batch-service` is a preference, as
+`$KLT_SIM_BACKEND=batch` is. A one-corner run and a deck or command list with
+one entry stay on this host, and `--wait-for-capacity` on such a run is ignored
+with a note. A longer deck or command list is refused by name, and the message
+says to pass `--backend local` to run it here. `klt place-and-route` reads the
+same variable and does not go through the launch service, so under this host
+default it runs on this host, whatever the number of corners; pass
+`--backend batch` on a host that can still launch directly. `--resume` is refused
+however the backend was selected: with `$KLT_SIM_BACKEND` too, it does not run
+the grid on this host instead. `--shard` and `--units`
+run one slice on a local backend, so they are refused here as they are on
+`batch`. `--job-status`, `--list-jobs` and `--find-completed` read the fleet's job store directly and
+are not available to a host without that access. `--batch-set` always submits
+its members through `batch`, whatever backend the host selects. The report's
+`environment.remote.service` block records the request (`request_id`, `repo`,
+`issue`, `state`, `hold_usd_micros`, `attempts`, `cost_usd_micros`, `month`).
 
 ## Pre-composed decks (`decks` requests)
 
@@ -21377,9 +21659,15 @@ first pass does not require this feature.
 report's backend adds a `warnings[]` note that the record is not
 evidence-grade parity), `--dry-run` (preview the selection without
 dispatching), and the usual `--timeout-s`/`--budget-s`/`--wait-for-capacity`.
-It cannot combine with `--check`, `--batch-set`, `--submit-only`,
-`--attach`, `--collect-partial`, `--job-status`, `--op-lint`, `--plot` or
-`--resume`.
+With `batch-service`, `--repo` and `--issue` apply to the regrade. The
+repository fallback uses the original request's directory even when the
+derived request is written elsewhere. `--max-workers`, `--max-units-per-job`
+and `--max-concurrent-jobs` limit the re-run as they limit a sweep.
+Any other flag is refused with exit `2` before anything is dispatched,
+because the re-run would not act on it. That includes the flags of other modes
+(`--cancel`, `--estimate-only`, `--check`, `--batch-set`, `--submit-only`, `--attach`,
+`--collect-partial`, `--job-status`, `--list-jobs`, `--op-lint`, `--plot` and
+`--resume`), and `--hosts` above `1`, `--capacity-retries` and `--pdk-root`.
 
 `--regrade` is a re-run: it dispatches the selected corners again and keeps
 both observations. It is not the tool for a grading question that the archive

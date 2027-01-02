@@ -21,10 +21,12 @@ Exit codes mirror the sweep's own meanings:
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 
 from ..output_lock import OutputLockError
 from ..sim_errors import SimError, keeping_request_strings
 from ..sim_regrade_run import run_regrade
+from ..sim_report_destination import report_delivered, track_report_destination
 from . import _sim_portable
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 from .sim_error import emit_sim_error
@@ -34,19 +36,41 @@ EXIT_PASS = 0
 EXIT_MEASUREMENT_FAILED = 3
 EXIT_CORNER_ERRORED = 4
 
-#: Flags of alternate ``klt sim`` modes that cannot combine with a regrade.
-_INCOMPATIBLE = (
-    ("check", "--check"),
-    ("batch_set", "--batch-set"),
-    ("submit_only", "--submit-only"),
-    ("attach_job_id", "--attach"),
-    ("collect_partial", "--collect-partial"),
-    ("job_status", "--job-status"),
-    ("op_lint", "--op-lint"),
-    ("find_completed", "--find-completed"),
-    ("plot", "--plot"),
-    ("resume", "--resume"),
+#: What a regrade reads itself or passes on to its re-run. Any other flag would
+#: be dropped in silence, and one of them -- ``--cancel`` -- asks for the
+#: opposite of a new job.
+_SUPPORTED = frozenset(
+    {
+        "regrade",
+        "check_id",
+        "corners",
+        "backend",
+        "outdir",
+        "report_out",
+        "portable_paths",
+        "dry_run",
+        "timeout_s",
+        "budget_s",
+        "wait_for_capacity",
+        "max_workers",
+        "max_units_per_job",
+        "max_concurrent_jobs",
+        "service_repo",
+        "service_issue",
+    }
 )
+
+
+def _unsupported_flag(args: argparse.Namespace) -> str | None:
+    """The first flag given that a regrade would not act on."""
+    for dest, (flag, default) in args.request_argv_flags.items():
+        value = getattr(args, dest, default)
+        if dest in _SUPPORTED or value == default:
+            continue
+        if dest == "hosts" and value == 1:
+            continue  # What a regrade uses.
+        return flag
+    return None
 
 
 def _usage_error(args: argparse.Namespace) -> int | None:
@@ -66,14 +90,13 @@ def _usage_error(args: argparse.Namespace) -> int | None:
             args.format,
             exit_code=EXIT_USAGE_ERROR,
         )
-    for flag, name in _INCOMPATIBLE:
-        if getattr(args, flag, None):
-            return emit_error(
-                "sim",
-                f"{name} cannot be combined with --regrade",
-                args.format,
-                exit_code=EXIT_USAGE_ERROR,
-            )
+    if (flag := _unsupported_flag(args)) is not None:
+        return emit_error(
+            "sim",
+            f"{flag} cannot be combined with --regrade",
+            args.format,
+            exit_code=EXIT_USAGE_ERROR,
+        )
     return None
 
 
@@ -123,6 +146,11 @@ def _print_regrade_text(record: dict) -> None:
 def run(args: argparse.Namespace) -> int:
     if (failure := _usage_error(args)) is not None:
         return failure
+    with ExitStack() as ownership, track_report_destination(args.report_out):
+        return _run(args, ownership)
+
+
+def _run(args: argparse.Namespace, ownership: ExitStack) -> int:
     try:
         record = run_regrade(
             args.request,
@@ -134,8 +162,16 @@ def run(args: argparse.Namespace) -> int:
             timeout_s=args.timeout_s,
             budget_s=args.budget_s,
             capacity_wait_s=args.wait_for_capacity,
+            limits={
+                "max_workers": args.max_workers,
+                "max_units_per_job": args.max_units_per_job,
+                "max_concurrent_jobs": args.max_concurrent_jobs,
+            },
             dry_run=getattr(args, "dry_run", False),
+            _ownership=ownership,
         )
+    except OSError as exc:
+        return emit_error("sim", f"could not write regrade: {exc}", args.format)
     except (SimError, OutputLockError) as exc:
         return emit_sim_error(exc, args.format, requests=(args.request,))
     if record.get("dry_run"):
@@ -154,7 +190,8 @@ def run(args: argparse.Namespace) -> int:
         write_failure := _write_report_out(record, args, implicit_outdir=False)
     ) is not None:
         return write_failure
-    emit_success(record, args.format, _print_regrade_text)
+    if emit_success(record, args.format, _print_regrade_text):
+        report_delivered()
     if record["status"] == "pass":
         return EXIT_PASS
     if record["status"] == "fail":

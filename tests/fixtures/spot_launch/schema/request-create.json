@@ -1,0 +1,219 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://2amlogic.com/schema/spot-launch/stage1/request-create.json",
+  "title": "POST /v1/requests body (contract 15.3)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "idempotency_key",
+    "workload",
+    "job_id",
+    "repo",
+    "issue",
+    "shape",
+    "instances",
+    "units",
+    "request_digest",
+    "estimate_usd_micros",
+    "job",
+    "inputs"
+  ],
+  "properties": {
+    "idempotency_key": {
+      "$ref": "#/$defs/id"
+    },
+    "workload": {
+      "const": "sim"
+    },
+    "job_id": {
+      "$ref": "#/$defs/id"
+    },
+    "repo": {
+      "$ref": "#/$defs/repo"
+    },
+    "issue": {
+      "$ref": "#/$defs/issue"
+    },
+    "shape": {
+      "type": "object",
+      "required": [
+        "name",
+        "capacity_class"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/shape_name"
+        },
+        "capacity_class": {
+          "type": "string",
+          "enum": [
+            "spot",
+            "on-demand"
+          ]
+        },
+        "max_seconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "expected_seconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "can_checkpoint": {
+          "type": "boolean"
+        }
+      }
+    },
+    "instances": {
+      "const": 1
+    },
+    "units": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "wait_seconds": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "request_digest": {
+      "$ref": "#/$defs/digest",
+      "description": "Caller metadata. The Worker computes its own fingerprint over the whole canonical request for replay checks."
+    },
+    "estimate_usd_micros": {
+      "$ref": "#/$defs/usd_micros"
+    },
+    "job": {
+      "type": "object",
+      "required": [
+        "kind",
+        "tool",
+        "cmd"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "sim",
+            "repo-script",
+            "fpga"
+          ]
+        },
+        "tool": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "cmd": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536
+        },
+        "pdk_variant": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "pdk_root": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "needs": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "pattern": "^(tool|pdk):[A-Za-z0-9._+-]{1,128}$"
+          }
+        },
+        "cores_per_job": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "max_launch_attempts": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999999999
+        },
+        "repo_script": {
+          "type": "object"
+        },
+        "fpga": {
+          "type": "object"
+        }
+      }
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "$ref": "#/$defs/path"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sha256": {
+            "$ref": "#/$defs/sha256"
+          }
+        },
+        "required": [
+          "path",
+          "bytes",
+          "sha256"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$"
+    },
+    "issue": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^(?!(?:[^/]+/)*\\.{1,2}(?:/|$))[^/\\\\]+(?:/[^/\\\\]+)*$"
+    },
+    "repo": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "shape_name": {
+      "type": "string",
+      "enum": [
+        "sim",
+        "cmos5l",
+        "fpga",
+        "kicad",
+        "heavy",
+        "lean",
+        "simlong",
+        "simxlong",
+        "heavylong",
+        "radiant"
+      ]
+    },
+    "usd_micros": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

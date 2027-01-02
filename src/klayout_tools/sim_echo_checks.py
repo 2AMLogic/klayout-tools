@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 #: :class:`CornerPoint`-keyed dispatch loop here to gate on a checkpoint, a
 #: deadline, or a calibration probe of *this* host's hardware. Both
 #: ``options.resume`` and the fail-fast probe are refused/skipped for these.
-OFFHOST_BACKENDS = ("remote", "batch")
+OFFHOST_BACKENDS = ("remote", "batch", "batch-service")
 
 
 def require_on_absent_grade(

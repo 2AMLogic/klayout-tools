@@ -51,6 +51,7 @@ from ..sim_set import MANIFEST_FILENAME
 from ..sim_set_cancel import cancel_set_manifest
 from ._stdout_encoding import escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
+from .sim_service_args import cancel_through_service
 
 EXIT_PASS = 0
 #: A shard map's or set manifest's cancel left a job unsettled or unrecorded.
@@ -60,11 +61,18 @@ EXIT_INCOMPLETE = 4
 #: centrally in ``cli/sim_cmd.py``'s ``_run_batch_set`` conflict list.
 _CONFLICTS = (
     ("dry_run", "--dry-run"),
+    ("estimate_only", "--estimate-only"),
     ("submit_only", "--submit-only"),
     ("wait_for_capacity", "--wait-for-capacity: it launches nothing"),
     ("attach_job_id", "--attach"),
     ("job_status", "--job-status"),
 )
+
+
+def _names_job_list(target: str) -> bool:
+    """Whether ``--cancel`` was given a shard map or set manifest, not a job ID."""
+    names = (MANIFEST_FILENAME, sim_batch.BATCH_SHARDS_FILENAME)
+    return target in names or bool(os.path.dirname(target))
 
 
 def _run_job_cancel(args: argparse.Namespace) -> int:
@@ -85,16 +93,22 @@ def _run_job_cancel(args: argparse.Namespace) -> int:
                 args.format,
                 exit_code=EXIT_USAGE_ERROR,
             )
+    # Only `batch` writes these files, so a host that defaults to the launch
+    # service still cancels their jobs on the fleet.
+    lists_jobs = _names_job_list(args.cancel)
+    if not lists_jobs and (served := cancel_through_service(args)) is not None:
+        return served
     if args.backend not in (None, "batch"):
+        what = "--cancel of a shard map or set manifest" if lists_jobs else "--cancel"
         return emit_error(
             "sim",
-            f"--cancel drives the batch fleet (got --backend {args.backend})",
+            f"{what} drives the batch fleet (got --backend {args.backend})",
             args.format,
             exit_code=EXIT_USAGE_ERROR,
         )
     if os.path.basename(args.cancel) == MANIFEST_FILENAME:
         return _run_set_cancel(args)
-    if args.cancel == sim_batch.BATCH_SHARDS_FILENAME or os.path.dirname(args.cancel):
+    if lists_jobs:
         return _run_map_cancel(args)
     try:
         request = load_request(args.request) if args.request is not None else {}

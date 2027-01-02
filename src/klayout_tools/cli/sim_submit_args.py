@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import argparse
 
+from .sim_service_args import add_service_args
+
 #: ``(flag, argparse dest)`` of the ``klt sim`` modes that submit no single job
 #: of their own, so none of them could store a token. ``--job-status`` reads
 #: one back; it does not take it.
@@ -26,6 +28,7 @@ _NO_SUBMIT_MODES = (
 
 
 def add_submit_only_args(sim_parser: argparse.ArgumentParser) -> None:
+    add_service_args(sim_parser)
     sim_parser.add_argument(
         "--submit-only",
         dest="submit_only",

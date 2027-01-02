@@ -26,6 +26,7 @@ from ._stdout_encoding import escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, render_check_text
 from .sim_check_models_cmd import reject_stray_pdk
 from .sim_find_completed import reuse_matching_misuse
+from .sim_service_args import with_service_options
 from .sim_slice_args import slice_misuse
 from .sim_submit_args import submit_token_misuse
 
@@ -166,6 +167,7 @@ def _compare_decks(args: argparse.Namespace) -> int:
     return EXIT_MATCH if result["status"] == "match" else EXIT_DRIFTED
 
 
+@with_service_options
 def run(args: argparse.Namespace) -> int:
     if getattr(args, "compare_decks", None) is not None:
         return _compare_decks(args)

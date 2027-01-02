@@ -89,14 +89,14 @@ BATCH_DECK_MISMATCH_CODE = "batch_deck_mismatch"
 
 def resolve_backend(flag: str | None, request: dict[str, Any], *, units: int) -> str:
     """``flag`` > ``request["backend"]`` > ``$KLT_SIM_BACKEND`` > ``"local"``
-    (:func:`klayout_tools.sim.resolve_backend`), for a request of ``units``
-    independent units.
+    (:func:`klayout_tools.sim.resolve_flow_backend`: a host-default
+    ``batch-service`` runs here), for a request of ``units`` independent units.
 
     A host-default ``batch`` steps back to ``local`` when ``units`` is 1; an
     explicit ``batch`` with one unit is kept (the whole flow is one job,
     :mod:`klayout_tools.place_and_route_batch_single`, issue #5799).
     """
-    backend, from_host_default = sim.resolve_backend(flag, request)
+    backend, from_host_default = sim.resolve_flow_backend(flag, request)
     if backend not in SUPPORTED_BACKENDS:
         source = f"${sim.BACKEND_ENV}" if from_host_default else "backend"
         raise PlaceAndRouteError(

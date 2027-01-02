@@ -1,0 +1,391 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://2amlogic.com/schema/spot-launch/stage1/config.json",
+  "title": "GET /v1/config (contract 15.2)",
+  "type": "object",
+  "properties": {
+    "stage": {
+      "const": 1
+    },
+    "pool": {
+      "type": "string",
+      "minLength": 1
+    },
+    "shapes": {
+      "type": "object",
+      "properties": {
+        "sim": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "vcpu": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max_seconds": {
+              "type": "integer",
+              "minimum": 60
+            },
+            "rate_usd_micros_per_hour": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "enabled",
+            "vcpu",
+            "max_seconds",
+            "rate_usd_micros_per_hour"
+          ],
+          "additionalProperties": false
+        },
+        "cmos5l": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "vcpu": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max_seconds": {
+              "type": "integer",
+              "minimum": 60
+            },
+            "rate_usd_micros_per_hour": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "enabled",
+            "vcpu",
+            "max_seconds",
+            "rate_usd_micros_per_hour"
+          ],
+          "additionalProperties": false
+        },
+        "fpga": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "vcpu": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max_seconds": {
+              "type": "integer",
+              "minimum": 60
+            },
+            "rate_usd_micros_per_hour": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "enabled",
+            "vcpu",
+            "max_seconds",
+            "rate_usd_micros_per_hour"
+          ],
+          "additionalProperties": false
+        },
+        "kicad": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "vcpu": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max_seconds": {
+              "type": "integer",
+              "minimum": 60
+            },
+            "rate_usd_micros_per_hour": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "enabled",
+            "vcpu",
+            "max_seconds",
+            "rate_usd_micros_per_hour"
+          ],
+          "additionalProperties": false
+        },
+        "heavy": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "vcpu": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max_seconds": {
+              "type": "integer",
+              "minimum": 60
+            },
+            "rate_usd_micros_per_hour": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "enabled",
+            "vcpu",
+            "max_seconds",
+            "rate_usd_micros_per_hour"
+          ],
+          "additionalProperties": false
+        },
+        "lean": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "vcpu": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max_seconds": {
+              "type": "integer",
+              "minimum": 60
+            },
+            "rate_usd_micros_per_hour": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "enabled",
+            "vcpu",
+            "max_seconds",
+            "rate_usd_micros_per_hour"
+          ],
+          "additionalProperties": false
+        },
+        "simlong": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "vcpu": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max_seconds": {
+              "type": "integer",
+              "minimum": 60
+            },
+            "rate_usd_micros_per_hour": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "enabled",
+            "vcpu",
+            "max_seconds",
+            "rate_usd_micros_per_hour"
+          ],
+          "additionalProperties": false
+        },
+        "simxlong": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "vcpu": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max_seconds": {
+              "type": "integer",
+              "minimum": 60
+            },
+            "rate_usd_micros_per_hour": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "enabled",
+            "vcpu",
+            "max_seconds",
+            "rate_usd_micros_per_hour"
+          ],
+          "additionalProperties": false
+        },
+        "heavylong": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "vcpu": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max_seconds": {
+              "type": "integer",
+              "minimum": 60
+            },
+            "rate_usd_micros_per_hour": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "enabled",
+            "vcpu",
+            "max_seconds",
+            "rate_usd_micros_per_hour"
+          ],
+          "additionalProperties": false
+        },
+        "radiant": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "vcpu": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max_seconds": {
+              "type": "integer",
+              "minimum": 60
+            },
+            "rate_usd_micros_per_hour": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "enabled",
+            "vcpu",
+            "max_seconds",
+            "rate_usd_micros_per_hour"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "sim",
+        "cmos5l",
+        "fpga",
+        "kicad",
+        "heavy",
+        "lean",
+        "simlong",
+        "simxlong",
+        "heavylong",
+        "radiant"
+      ],
+      "additionalProperties": false
+    },
+    "budget": {
+      "type": "object",
+      "properties": {
+        "limit_usd_micros": {
+          "$ref": "#/$defs/usd_micros"
+        },
+        "period": {
+          "const": "utc_calendar_month"
+        },
+        "kill_margin_s": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "default_attempts": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_attempts": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "limit_usd_micros",
+        "period",
+        "kill_margin_s",
+        "default_attempts",
+        "max_attempts"
+      ],
+      "additionalProperties": false
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "max_units": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_body_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_input_files": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_input_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "min_max_seconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "default_wait_s": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_wait_s": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "max_units",
+        "max_body_bytes",
+        "max_input_files",
+        "max_input_bytes",
+        "min_max_seconds",
+        "default_wait_s",
+        "max_wait_s"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "stage",
+    "pool",
+    "shapes",
+    "budget",
+    "limits"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "usd_micros": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

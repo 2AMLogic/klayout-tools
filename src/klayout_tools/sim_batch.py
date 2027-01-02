@@ -68,7 +68,6 @@ import json
 import math
 import os
 import random
-import signal
 import subprocess
 import tempfile
 import threading
@@ -97,7 +96,7 @@ from . import (
 from . import sim_batch_capacity_retry as capacity_retry
 from . import sim_batch_corner_recovery as corner_recovery
 from . import sim_batch_launch_process as launch_process
-from ._broken_pipe import print_best_effort, print_diagnostic
+from ._broken_pipe import print_best_effort
 from .pdk_families import family_subset, pdk_variant_family
 from .remote_launcher import (
     _signal_handlers_install,
@@ -129,7 +128,11 @@ from .sim_batch_fleet_rollups import comparison_blocks
 from .sim_batch_hints import (
     _BATCH_ENGINE_LOG_HEAD_BYTES as _BATCH_ENGINE_LOG_HEAD_BYTES,
 )
-from .sim_batch_interrupt import _client_interrupted, _raise_client_interrupted
+from .sim_batch_interrupt import (
+    _client_interrupted,
+    _raise_client_interrupted,
+    interruptible_wait,
+)
 from .sim_batch_job_identity import JobIdentityFields, identified_job_id
 from .sim_batch_job_lookup import require_recorded_job
 from .sim_batch_kept_artifacts import (
@@ -2092,14 +2095,14 @@ def _poll_status_interruptibly(
     on_state: Callable[[str], None] | None = None,
     unstarted_grace_s: float | None = None,
     failed_receipt_path: str | None = None,
+    interrupt_message: str | None = None,
 ) -> dict[str, Any]:
-    """:func:`poll_status`, with SIGINT/SIGTERM converted into
-    :class:`BatchClientInterrupted` for the duration of the wait only
-    (issue #3065). Prior handlers are restored on every exit path. Handlers
-    can only be installed from the main thread, so a sharded run's worker
-    threads poll unwrapped (their receipts are still written)."""
-
-    def poll() -> dict[str, Any]:
+    """Turn SIGINT/SIGTERM during polling into a client interruption (#3065)."""
+    message = interrupt_message or (
+        f"while waiting on job {job_id} (region {config.region}); "
+        "the remote job is left running; klt sim --cancel withdraws it"
+    )
+    with interruptible_wait(job_id, message):
         return poll_status(
             config,
             job_id,
@@ -2111,28 +2114,6 @@ def _poll_status_interruptibly(
             unstarted_grace_s=unstarted_grace_s,
             failed_receipt_path=failed_receipt_path,
         )
-
-    if threading.current_thread() is not threading.main_thread():
-        return poll()
-
-    def _handle(signum: int, _frame: Any) -> None:
-        raise BatchClientInterrupted(
-            f"client terminated by {signal.Signals(signum).name} while waiting "
-            f"on job {job_id} (region {config.region}); "
-            "the remote job is left running; klt sim --cancel withdraws it",
-            job_id=job_id,
-            signum=signum,
-        )
-
-    prev_handlers: dict[int, Any] = {}
-    _signal_handlers_install(prev_handlers, _handle)
-    try:
-        return poll()
-    except BatchClientInterrupted as exc:
-        print_diagnostic(f"klt sim: {exc}")
-        raise
-    finally:
-        _signal_handlers_restore(prev_handlers)
 
 
 def _run_batch_job(
@@ -2368,6 +2349,8 @@ def _poll_and_collect(
     capacity_wait: CapacityWaitObserved | None = None,
     recorded_submission: object = None,
     allow_missing_units: bool = False,
+    require_exact_units: bool = False,
+    interrupt_message: str | None = None,
     kept_dir: str | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Collect a fresh or attached job and update its timestamps and receipt.
@@ -2379,6 +2362,7 @@ def _poll_and_collect(
         status = _poll_status_interruptibly(
             config,
             job_id,
+            interrupt_message=interrupt_message,
             runner=runner,
             sleep=sleep,
             heartbeat=True,
@@ -2455,7 +2439,7 @@ def _poll_and_collect(
             reused = collect_with_reuse(config, job_id, collected, runner, kept_dir)
         environment["client_collected_at"] = now()
         report = read_collected_report(collected)
-        if getattr(config, "reuse_matching", False):
+        if require_exact_units or getattr(config, "reuse_matching", False):
             check_matched_units(report, corner_points)
         # An error envelope has nothing to echo. Otherwise these diagnoses outrank
         # the coverage check: they never permit replacement.

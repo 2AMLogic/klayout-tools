@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://2amlogic.com/schema/spot-launch/stage1/error.json",
+  "title": "Every error body (contract 15.3, 15.6)",
+  "anyOf": [
+    {
+      "type": "object",
+      "properties": {
+        "error": {
+          "const": "budget_exceeded"
+        },
+        "repo": {
+          "$ref": "#/$defs/repo"
+        },
+        "month": {
+          "$ref": "#/$defs/month"
+        },
+        "limit_usd_micros": {
+          "$ref": "#/$defs/usd_micros"
+        },
+        "month_to_date_usd_micros": {
+          "$ref": "#/$defs/usd_micros"
+        },
+        "held_usd_micros": {
+          "$ref": "#/$defs/usd_micros"
+        },
+        "settled_usd_micros": {
+          "$ref": "#/$defs/usd_micros"
+        },
+        "request": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "hold_usd_micros": {
+              "$ref": "#/$defs/usd_micros"
+            },
+            "issue": {
+              "$ref": "#/$defs/issue"
+            },
+            "owner": {
+              "$ref": "#/$defs/owner"
+            }
+          },
+          "required": [
+            "id",
+            "hold_usd_micros",
+            "issue",
+            "owner"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "error",
+        "repo",
+        "month",
+        "limit_usd_micros",
+        "month_to_date_usd_micros",
+        "held_usd_micros",
+        "settled_usd_micros",
+        "request"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "error"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "error": {
+          "type": "string",
+          "enum": [
+            "invalid_request",
+            "unauthenticated",
+            "insufficient_class",
+            "not_owner",
+            "no_live_dispatch",
+            "not_found",
+            "idempotency_conflict",
+            "uploads_closed",
+            "outputs_unavailable",
+            "stage_changed",
+            "admission_changed",
+            "admission_required",
+            "payload_too_large",
+            "unknown_shape",
+            "shape_unavailable",
+            "capacity_class_unavailable",
+            "max_seconds_out_of_range",
+            "repo_not_admitted",
+            "issue_not_found",
+            "repo_unverified",
+            "binding_unverified",
+            "budget_unavailable",
+            "request_unknown",
+            "pool_disabled",
+            "pool_draining"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "retry_after_s": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$"
+    },
+    "issue": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "month": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"
+    },
+    "owner": {
+      "type": "string",
+      "pattern": "^sim-[a-z0-9-]+-(codex|claude|opencode|attended)$"
+    },
+    "repo": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$"
+    },
+    "usd_micros": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "error": "request_unknown",
+  "message": "the request may or may not be stored; the hold is kept; retry with the same key",
+  "retry_after_s": 15
+}

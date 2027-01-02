@@ -80,7 +80,7 @@ def with_forwarded_max_workers(
     request: dict[str, Any], backend: str, max_workers: int | None
 ) -> dict[str, Any]:
     """Write the resolved ``max_workers`` into a copy of ``request.options``
-    for the ``batch`` backend (issue #8348).
+    for the ``batch`` and ``batch-service`` backends (issue #8348).
 
     ``run_sim`` resolves ``--max-workers`` over ``options.max_workers``, but
     the batch job is staged from the *request* (`_prepare_batch_job_spec`),
@@ -92,7 +92,7 @@ def with_forwarded_max_workers(
     option already holds the value comes back unchanged.
     """
     options = request.get("options") or {}
-    if backend != "batch" or max_workers is None:
+    if backend not in ("batch", "batch-service") or max_workers is None:
         return request
     if options.get("max_workers") == max_workers:
         return request
@@ -333,9 +333,10 @@ def _check_capacity_wait_applies(
     the note.
 
     The other exception (issue #11793) is a one-unit run that the single-unit
-    rule moved from a ``batch`` host default to ``local``. The caller did not
-    choose ``local``, so the flag is ignored and the returned list holds the
-    note for the report's ``diagnostics[]``. It is empty otherwise.
+    rule moved from a ``batch`` or ``batch-service`` host default to
+    ``local``. The caller did not choose ``local``, so the flag is ignored and
+    the returned list holds the note for the report's ``diagnostics[]``. It is
+    empty otherwise.
 
     ``pre_yield`` is the backend before that rule was applied (``None`` where
     another rule may also move the run) and ``units`` the run's unit count.
@@ -345,7 +346,8 @@ def _check_capacity_wait_applies(
     """
     if capacity_wait_s is None:
         return []
-    single_unit = units == 1 and pre_yield == "batch" and backend == "local"
+    moved = pre_yield in ("batch", "batch-service") and backend == "local"
+    single_unit = units == 1 and moved
     if single_unit and attach_job_id is None:
         # No `--backend batch` advice: not every one-unit request can run there.
         reason = (
@@ -355,9 +357,9 @@ def _check_capacity_wait_applies(
             else "the single-unit rule kept this one-unit request on this host "
             "instead of sending it to"
         )
-        reason = f"{reason} the $KLT_SIM_BACKEND=batch host default"
+        reason = f"{reason} the $KLT_SIM_BACKEND={pre_yield} host default"
         return [_ignored_capacity_wait_note(capacity_wait_s, reason)]
-    if backend != "batch":
+    if backend not in ("batch", "batch-service"):
         raise SimError(
             f"--wait-for-capacity requires backend 'batch' (got '{backend}')"
         )

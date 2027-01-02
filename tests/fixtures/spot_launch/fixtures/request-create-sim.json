@@ -1,0 +1,39 @@
+{
+  "idempotency_key": "klt-sim-0123456789ab",
+  "workload": "sim",
+  "job_id": "klt-sim-0123456789ab",
+  "repo": "example-org/example-oscillator",
+  "issue": 412,
+  "shape": {
+    "name": "sim",
+    "capacity_class": "spot",
+    "max_seconds": 600,
+    "expected_seconds": 240,
+    "can_checkpoint": false
+  },
+  "instances": 1,
+  "units": 12,
+  "wait_seconds": 3600,
+  "request_digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+  "estimate_usd_micros": 1190000,
+  "job": {
+    "kind": "sim",
+    "tool": "ngspice",
+    "cmd": "klt sim run --manifest \"$EDA_INPUT_DIR/manifest.json\"",
+    "pdk_variant": "sky130A",
+    "cores_per_job": 1,
+    "max_launch_attempts": 2
+  },
+  "inputs": [
+    {
+      "path": "deck/tb.sp",
+      "bytes": 1832,
+      "sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+    },
+    {
+      "path": "manifest.json",
+      "bytes": 412,
+      "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+    }
+  ]
+}

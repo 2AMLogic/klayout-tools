@@ -101,8 +101,8 @@ def emit_success(
     payload: dict,
     format: str,
     text_renderer: Callable[[dict], None],
-) -> None:
-    """Emit a successful command result in the requested ``format``.
+) -> bool:
+    """Emit a successful result and return whether stdout was flushed.
 
     ``format == "json"`` writes ``payload`` as indented JSON to stdout (plus a
     trailing newline). ``format == "text"`` delegates to ``text_renderer``,
@@ -119,7 +119,7 @@ def emit_success(
     with process_streams_lock:
         _warn.flush()
         if sys.stdout is None:
-            return
+            return False
         with ignore_closed_stdout():
             if format == "json":
                 json.dump(payload, sys.stdout, indent=2)
@@ -129,6 +129,8 @@ def emit_success(
                     text_renderer(payload)
             # Block-buffered on a pipe: a reader that left is only heard from here.
             sys.stdout.flush()
+            return True
+        return False  # The guard suppressed a broken pipe.
 
 
 @contextlib.contextmanager

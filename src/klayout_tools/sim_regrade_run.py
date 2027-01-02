@@ -1,12 +1,4 @@
-"""The regrade second pass: dispatch, and the companion record (issue #6778).
-
-Split out of :mod:`klayout_tools.sim_regrade` (that module holds the
-manifest declaration, the selection seam ``sim.py`` calls and their
-validation; this one owns :func:`run_regrade` -- the derived request, the
-re-run through the ordinary ``run_sim`` machinery, and the companion record
-that keeps **both** attempts' observations with the grade taken from the
-tightened run).
-"""
+"""Regrade selected units and record both attempts with the tightened grade (#6778)."""
 
 from __future__ import annotations
 
@@ -15,6 +7,7 @@ import os
 from typing import Any
 
 from ._report_verify import load_committed_report
+from .output_lock import owns_run
 from .sim_errors import SimError
 from .sim_regrade import (
     _REGRADE_DIR_NAME,
@@ -25,6 +18,7 @@ from .sim_regrade import (
     _validate_selection,
     validate_tightened_rerun,
 )
+from .sim_report_destination import delivery_scope, protect_service_record
 
 
 def _observation(corner: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -118,6 +112,8 @@ def _drift_warnings(
     return warnings
 
 
+@owns_run
+@delivery_scope()
 def run_regrade(
     request_path: str,
     source_report_path: str,
@@ -129,6 +125,7 @@ def run_regrade(
     timeout_s: float | None = None,
     budget_s: float | None = None,
     capacity_wait_s: float | None = None,
+    limits: dict[str, int | None] | None = None,
     dry_run: bool = False,
     _ownership: Any = None,
 ) -> dict[str, Any]:
@@ -226,6 +223,7 @@ def run_regrade(
     from .sim_slug import _slugify_label
 
     regrade_dir = os.path.join(base_dir, _REGRADE_DIR_NAME, _slugify_label(check_id))
+    protect_service_record(base_dir, regrade_dir)
     os.makedirs(regrade_dir, exist_ok=True)
     derived = _derived_request(
         request, declaration, ids, source_env, backend, request_dir
@@ -257,6 +255,7 @@ def run_regrade(
         budget_s=budget_s,
         timeout_s=timeout_s,
         capacity_wait_s=capacity_wait_s,
+        **(limits or {}),
         dry_run=dry_run,
         _ownership=_ownership,
     )

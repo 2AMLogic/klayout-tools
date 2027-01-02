@@ -1,0 +1,50 @@
+{
+  "id": "klt-sim-0123456789ab",
+  "admission": 1,
+  "state": "active",
+  "owner": "sim-example-1-codex",
+  "repo": "example-org/example-oscillator",
+  "issue": 412,
+  "shape": {
+    "name": "sim",
+    "capacity_class": "spot",
+    "max_seconds": 600
+  },
+  "hold_usd_micros": 1190000,
+  "attempts_allowed": 2,
+  "estimate_usd_micros": 1190000,
+  "budget": {
+    "month": "2027-01",
+    "limit_usd_micros": 9000000,
+    "held_usd_micros": 5290000,
+    "settled_usd_micros": 1250000
+  },
+  "uploads": null,
+  "outputs": null,
+  "attempts": [
+    {
+      "n": 1,
+      "reservation_id": "r-01JGZX5M3Q8V7N2K4T6W9Y0ABC",
+      "state": "running",
+      "refusal_class": null,
+      "instance_ids": [
+        "i-0123456789abcdef0"
+      ],
+      "started_at": "2027-01-06T12:01:30Z",
+      "ended_at": null,
+      "end_reason": null,
+      "cost_usd_micros": null
+    }
+  ],
+  "cancel_requested": false,
+  "last_refusal": null,
+  "created_at": "2027-01-06T12:00:00Z",
+  "deadline": "2027-01-06T13:00:00Z",
+  "observed_at": "2027-01-06T12:03:00Z",
+  "age_s": 0,
+  "figure_state": "fresh",
+  "job_status": {
+    "state": "running",
+    "updated_at": "2027-01-06T12:02:50Z"
+  }
+}

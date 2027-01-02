@@ -1,0 +1,82 @@
+{
+  "stage": 1,
+  "pool": "example-pool",
+  "shapes": {
+    "sim": {
+      "enabled": true,
+      "vcpu": 32,
+      "max_seconds": 3600,
+      "rate_usd_micros_per_hour": 1428000
+    },
+    "cmos5l": {
+      "enabled": true,
+      "vcpu": 32,
+      "max_seconds": 3600,
+      "rate_usd_micros_per_hour": 1428000
+    },
+    "fpga": {
+      "enabled": true,
+      "vcpu": 32,
+      "max_seconds": 3600,
+      "rate_usd_micros_per_hour": 1428000
+    },
+    "kicad": {
+      "enabled": true,
+      "vcpu": 32,
+      "max_seconds": 7200,
+      "rate_usd_micros_per_hour": 1428000
+    },
+    "heavy": {
+      "enabled": true,
+      "vcpu": 32,
+      "max_seconds": 7200,
+      "rate_usd_micros_per_hour": 1428000
+    },
+    "lean": {
+      "enabled": true,
+      "vcpu": 32,
+      "max_seconds": 7200,
+      "rate_usd_micros_per_hour": 1428000
+    },
+    "simlong": {
+      "enabled": true,
+      "vcpu": 32,
+      "max_seconds": 7200,
+      "rate_usd_micros_per_hour": 1428000
+    },
+    "simxlong": {
+      "enabled": true,
+      "vcpu": 32,
+      "max_seconds": 14400,
+      "rate_usd_micros_per_hour": 1428000
+    },
+    "heavylong": {
+      "enabled": true,
+      "vcpu": 32,
+      "max_seconds": 28800,
+      "rate_usd_micros_per_hour": 2116800
+    },
+    "radiant": {
+      "enabled": false,
+      "vcpu": 32,
+      "max_seconds": 3600,
+      "rate_usd_micros_per_hour": 1428000
+    }
+  },
+  "budget": {
+    "limit_usd_micros": 9000000,
+    "period": "utc_calendar_month",
+    "kill_margin_s": 900,
+    "default_attempts": 2,
+    "max_attempts": 3
+  },
+  "limits": {
+    "max_units": 64,
+    "max_body_bytes": 262144,
+    "max_input_files": 500,
+    "max_input_bytes": 2147483648,
+    "min_max_seconds": 60,
+    "default_wait_s": 3600,
+    "max_wait_s": 21600
+  }
+}

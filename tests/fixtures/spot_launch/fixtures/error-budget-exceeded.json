@@ -1,0 +1,15 @@
+{
+  "error": "budget_exceeded",
+  "repo": "example-org/example-oscillator",
+  "month": "2027-01",
+  "limit_usd_micros": 9000000,
+  "month_to_date_usd_micros": 8400000,
+  "held_usd_micros": 5300000,
+  "settled_usd_micros": 3100000,
+  "request": {
+    "id": "klt-sim-0123456789ab",
+    "hold_usd_micros": 1190000,
+    "issue": 412,
+    "owner": "sim-example-1-codex"
+  }
+}

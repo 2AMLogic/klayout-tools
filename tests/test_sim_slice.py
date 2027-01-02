@@ -241,6 +241,7 @@ def _resolved(**fields):
     ("fields", "message"),
     [
         ({"backend": "batch"}, "pass --backend local"),
+        ({"backend": "batch-service"}, "pass --backend local"),
         ({"backend": "remote"}, "pass --backend local"),
         (
             {"measurements_spec": [{"name": "rng", "derive": {"from": "vout"}}]},

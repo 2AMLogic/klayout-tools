@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from . import sim_batch_service
 from .sim_batch_netlist import BatchNetlist
 from .sim_batch_plan import plan_explicit_batch_fleet
 from .sim_echo_checks import OFFHOST_BACKENDS
@@ -42,7 +43,16 @@ def dispatch_corners(
         return reuse_plan.collect(resolved, netlist, measurements)
     if not points and backend in OFFHOST_BACKENDS and attach is None:
         return [], None, None  # An all-covered resume dispatches nothing.
-    if hosts == 1 or attach is not None:
+    service = backend == sim_batch_service.BACKEND
+    if service:
+        # One call plans its own jobs: `hosts` is the least it may use.
+        backend_kwargs.update(
+            hosts=fleet_hosts,
+            capacity_wait_flag=capacity_wait_s,
+            batch_netlist=netlist,
+            monte_carlo_stats=resolved.monte_carlo_stats,
+        )
+    if service or hosts == 1 or attach is not None:
         if backend == "batch":
             backend_kwargs.update(
                 shard_fingerprint=fingerprint,

@@ -1,0 +1,541 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://2amlogic.com/schema/spot-launch/stage1/request.json",
+  "title": "The request resource: POST /v1/requests and GET /v1/requests/{id} (contract 15.3)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "admission",
+    "state",
+    "owner",
+    "repo",
+    "issue",
+    "shape",
+    "hold_usd_micros",
+    "attempts_allowed",
+    "estimate_usd_micros",
+    "budget",
+    "uploads",
+    "outputs",
+    "attempts",
+    "cancel_requested",
+    "last_refusal",
+    "created_at",
+    "deadline",
+    "observed_at",
+    "age_s",
+    "figure_state"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "#/$defs/id"
+    },
+    "admission": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "The ledger admission this body describes, sent back as If-Match on every change. 0 on a request refused for budget before any grant"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "staging",
+        "queued",
+        "active",
+        "done",
+        "failed",
+        "cancelled",
+        "expired",
+        "refused"
+      ]
+    },
+    "owner": {
+      "$ref": "#/$defs/owner"
+    },
+    "repo": {
+      "$ref": "#/$defs/repo"
+    },
+    "issue": {
+      "$ref": "#/$defs/issue"
+    },
+    "shape": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/shape_name"
+        },
+        "capacity_class": {
+          "const": "spot"
+        },
+        "max_seconds": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "name",
+        "capacity_class",
+        "max_seconds"
+      ],
+      "additionalProperties": false
+    },
+    "hold_usd_micros": {
+      "$ref": "#/$defs/usd_micros"
+    },
+    "attempts_allowed": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "estimate_usd_micros": {
+      "$ref": "#/$defs/usd_micros"
+    },
+    "budget": {
+      "type": "object",
+      "properties": {
+        "month": {
+          "$ref": "#/$defs/month"
+        },
+        "limit_usd_micros": {
+          "$ref": "#/$defs/usd_micros"
+        },
+        "held_usd_micros": {
+          "$ref": "#/$defs/usd_micros"
+        },
+        "settled_usd_micros": {
+          "$ref": "#/$defs/usd_micros"
+        }
+      },
+      "required": [
+        "month",
+        "limit_usd_micros",
+        "held_usd_micros",
+        "settled_usd_micros"
+      ],
+      "additionalProperties": false
+    },
+    "uploads": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "$ref": "#/$defs/path"
+              },
+              "url": {
+                "$ref": "#/$defs/url"
+              },
+              "fields": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "expires_at": {
+                "$ref": "#/$defs/timestamp"
+              }
+            },
+            "required": [
+              "path",
+              "url",
+              "fields",
+              "expires_at"
+            ],
+            "additionalProperties": false
+          }
+        }
+      ],
+      "description": "Signed URLs for the owning sim key only. Always null for ops and operator. An empty list when the request declares no inputs."
+    },
+    "uploads_generation": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Present while uploads is a nonempty list. POST .../uploads echoes it to report a failure against that set of URLs"
+    },
+    "last_upload_failure": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "phase": {
+              "type": "string",
+              "enum": [
+                "mint",
+                "upload",
+                "verify"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "credentials",
+                "s3_error",
+                "internal",
+                "no_report",
+                "s3_refused",
+                "network",
+                "sha256_mismatch",
+                "size_mismatch",
+                "missing_input",
+                "job_exists"
+              ]
+            },
+            "aws_code": {
+              "$ref": "#/$defs/aws_code"
+            },
+            "at": {
+              "$ref": "#/$defs/timestamp"
+            }
+          },
+          "required": [
+            "phase",
+            "reason",
+            "aws_code",
+            "at"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "outputs": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "$ref": "#/$defs/path"
+              },
+              "bytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "url": {
+                "$ref": "#/$defs/url"
+              },
+              "expires_at": {
+                "$ref": "#/$defs/timestamp"
+              }
+            },
+            "required": [
+              "path",
+              "bytes",
+              "url",
+              "expires_at"
+            ],
+            "additionalProperties": false
+          }
+        }
+      ],
+      "description": "Signed URLs for the owning sim key only. Always null for ops and operator."
+    },
+    "outputs_reservation_id": {
+      "$ref": "#/$defs/reservation_id",
+      "description": "Present while outputs is not null. The one attempt whose files are listed"
+    },
+    "attempts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "n": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "reservation_id": {
+            "$ref": "#/$defs/reservation_id"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "granted",
+              "launching",
+              "running",
+              "releasing",
+              "released",
+              "rejected",
+              "uncertain"
+            ]
+          },
+          "refusal_class": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/refusal_class"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "instance_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/instance_id"
+            }
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "end_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "done",
+                  "failed",
+                  "timeout",
+                  "spot_reclaim",
+                  "cancelled",
+                  "lost",
+                  "not_sent",
+                  "not_launched"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cost_usd_micros": {
+            "$ref": "#/$defs/usd_micros_or_null"
+          }
+        },
+        "required": [
+          "n",
+          "reservation_id",
+          "state",
+          "refusal_class",
+          "instance_ids",
+          "started_at",
+          "ended_at",
+          "end_reason",
+          "cost_usd_micros"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "cancel_requested": {
+      "type": "boolean"
+    },
+    "last_refusal": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "class",
+            "at"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "class": {
+              "type": "string",
+              "enum": [
+                "budget",
+                "quota",
+                "capacity",
+                "auth",
+                "other",
+                "uncertain"
+              ]
+            },
+            "at": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "month": {
+              "$ref": "#/$defs/month"
+            },
+            "limit_usd_micros": {
+              "$ref": "#/$defs/usd_micros"
+            },
+            "month_to_date_usd_micros": {
+              "$ref": "#/$defs/usd_micros"
+            }
+          }
+        }
+      ]
+    },
+    "job_status": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "state",
+            "updated_at"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "state": {
+              "type": "string"
+            },
+            "updated_at": {
+              "$ref": "#/$defs/timestamp"
+            }
+          }
+        }
+      ]
+    },
+    "end_reason": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "enum": [
+            "done",
+            "failed",
+            "timeout",
+            "cancelled",
+            "attempts_exhausted",
+            "launch_refused",
+            "upload_failed",
+            "expired"
+          ]
+        }
+      ]
+    },
+    "created_at": {
+      "$ref": "#/$defs/timestamp"
+    },
+    "deadline": {
+      "$ref": "#/$defs/timestamp"
+    },
+    "observed_at": {
+      "$ref": "#/$defs/timestamp"
+    },
+    "age_s": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "figure_state": {
+      "type": "string",
+      "enum": [
+        "fresh",
+        "stale",
+        "uncertain"
+      ]
+    }
+  },
+  "$defs": {
+    "aws_code": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9.]+$"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$"
+    },
+    "instance_id": {
+      "type": "string",
+      "pattern": "^i-[0-9a-f]{8,17}$"
+    },
+    "issue": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "month": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"
+    },
+    "owner": {
+      "type": "string",
+      "pattern": "^sim-[a-z0-9-]+-(codex|claude|opencode|attended)$"
+    },
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^(?!(?:[^/]+/)*\\.{1,2}(?:/|$))[^/\\\\]+(?:/[^/\\\\]+)*$"
+    },
+    "refusal_class": {
+      "type": "string",
+      "enum": [
+        "quota",
+        "capacity",
+        "auth",
+        "other",
+        "uncertain"
+      ]
+    },
+    "repo": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$"
+    },
+    "reservation_id": {
+      "type": "string",
+      "pattern": "^r-[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "shape_name": {
+      "type": "string",
+      "enum": [
+        "sim",
+        "cmos5l",
+        "fpga",
+        "kicad",
+        "heavy",
+        "lean",
+        "simlong",
+        "simxlong",
+        "heavylong",
+        "radiant"
+      ]
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "url": {
+      "type": "string",
+      "pattern": "^https://"
+    },
+    "usd_micros": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "usd_micros_or_null": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    }
+  }
+}

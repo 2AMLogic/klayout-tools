@@ -10239,7 +10239,10 @@ This is `klt sim`'s precedence (`sim.resolve_backend`). A host default of
 one-element list) stays local. An **explicit** `--backend batch` (flag or
 request field) on a single-unit request submits the **whole flow** — honoring
 `target_stage` — as **one** fleet job (issue #5799; see "Single-unit batch run"
-below). Any other value is an error.
+below). Any other value is an error, with one exception: a host default of
+`batch-service` (`klt sim`'s launch-service backend, which does not take
+place-and-route jobs) runs every request on this host. Pass `--backend batch`
+to send one to the fleet from a host that can still launch directly.
 
 With `batch`, each corner is submitted as one job on the same S3 job contract
 as `klt sim --backend batch` (bucket, profile, provision script and runner

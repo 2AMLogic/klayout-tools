@@ -1,0 +1,6 @@
+{
+  "uploads_generation": 1,
+  "failed": "s3_refused",
+  "http_status": 403,
+  "aws_code": "InvalidAccessKeyId"
+}
