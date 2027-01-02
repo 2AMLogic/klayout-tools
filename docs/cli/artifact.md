@@ -813,7 +813,8 @@ the error that ends the run says what had been checked:
 - **Exit code.** `1` for an error. `130` for SIGINT and `143` for SIGTERM
   (`128` plus the signal number), the status a shell reports for a process
   that signal killed. A process that was started with a signal ignored
-  still ignores it.
+  still ignores it: a non-interactive shell starts a background job (`klt
+  artifact verify ... &`) with SIGINT ignored, so stop that one with SIGTERM.
 - **When nothing had been checked**, there is no `partial`, and the error is
   what it always was. That covers a malformed manifest, an unconfigured
   broker and a failure on the first entry. A signal that arrives then is
