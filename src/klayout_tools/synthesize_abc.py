@@ -369,30 +369,28 @@ def liberty_command(
     delay_ps: int | None,
     stats_dump: bool = False,
 ) -> str:
-    # A supplied script owns the Liberty pass. Fast mode still applies to
-    # the earlier generic pass, whether native or inline.
+    command = f"abc -liberty {liberty}"
+    # With a supplied Liberty script, fast mode only affects generic ABC.
     if script_text is not None:
         # ABC reserves a leading '+' for inline commands, even in a file path.
         if script_text.startswith("+"):
             script_text = "./" + script_text
-    elif fast == "native":
+        return f"{command} -script {script_text}"
+    if fast is None:
+        return command
+    if fast == "native" and not constrained:
         return f"abc -fast -liberty {liberty}"
-    elif fast == "inline":
-        # Yosys 0.68 removed -fast. Reproduce 0.67's ABC_FAST_COMMAND_LIB
-        # and ABC_FAST_COMMAND_CTR, including its delay-target substitution.
-        target = f",-D,{delay_ps}" if delay_ps is not None else ""
-        retime = f";retime,-o{target}" if target else ""
-        commands = f"strash;dretime{retime};map{target}"
-        if constrained:
-            # Issue #7010: `-pd` keeps the log report and additionally dumps
-            # ABC's statistics file, recovered when the log line is lost.
-            stime = _stime_flags(stats_dump)
-            commands += f";buffer;upsize{target};dnsize{target};stime,{stime}"
-        script_text = "+" + commands
-    command = f"abc -liberty {liberty}"
-    if script_text is not None:
-        command += f" -script {script_text}"
-    return command
+
+    # Inline the Yosys 0.67 fast script when -fast is unavailable or we
+    # need to insert cleanup before buffer. Keep its delay substitution.
+    target = f",-D,{delay_ps}" if delay_ps is not None else ""
+    retime = f";retime,-o{target}" if target else ""
+    commands = f"strash;dretime{retime};map{target}"
+    if constrained:
+        # map can leave dangling gates, which buffer rejects (#12647).
+        commands += f";cleanup;buffer;upsize{target};dnsize{target}"
+        commands += f";stime,{_stime_flags(stats_dump)}"
+    return f"{command} -script +{commands}"
 
 
 def genlib_command(genlib: str, fast: FastMode) -> str:

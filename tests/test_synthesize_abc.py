@@ -54,17 +54,27 @@ def test_invalid_mapping_is_a_request_error(tmp_path, capsys, mapping, field):
     assert field in json.loads(capsys.readouterr().err)["error"]["message"]
 
 
-def test_fast_replaces_both_mapping_passes(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("native", "generic"),
+    [(True, "abc -fast"), (False, "abc -script +strash;dretime;map")],
+)
+def test_fast_replaces_both_mapping_passes(tmp_path, monkeypatch, native, generic):
     path = _setup(tmp_path, monkeypatch, {"abc_fast": True})
-    monkeypatch.setattr(synthesize, "_abc_supports_option", lambda _: True)
+    monkeypatch.setattr(
+        synthesize, "_abc_supports_option", lambda opt: opt != "-fast" or native
+    )
     report = synthesize.run_synthesize(str(path))
     script = (tmp_path / report["script_path"]["path"]).read_text()
     assert re.search(
-        r"^synth -noabc -top gcd -encfile \S+_fsm\.enc\nabc -fast\nopt -fast\n",
+        r"^synth -noabc -top gcd -encfile \S+_fsm\.enc\n"
+        rf"{re.escape(generic)}\nopt -fast\n",
         script,
         re.MULTILINE,
     )
-    assert "abc -fast -liberty" in script
+    assert (
+        " -script +strash;dretime;map;cleanup;buffer;upsize;dnsize;stime,-p -constr "
+        in script
+    )
     assert report["synthesis"] == {
         "abc_fast": True,
         "abc_script": None,
@@ -212,7 +222,8 @@ def test_signoff_synthesis_citation_discloses_effort(tmp_path):
     not HAVE_YOSYS or _REAL_SKY130_VARIANT is None,
     reason="requires real Yosys and Sky130 HD liberty",
 )
-def test_real_custom_script_must_map_adder_in_both_output_dirs(tmp_path):
+@pytest.mark.parametrize("effort", [{}, {"abc_fast": True}])
+def test_real_custom_script_must_map_adder_in_both_output_dirs(tmp_path, effort):
     root, variant = _REAL_SKY130_VARIANT
     (tmp_path / ".git").mkdir()
     (tmp_path / "adder.v").write_text(
@@ -222,7 +233,9 @@ def test_real_custom_script_must_map_adder_in_both_output_dirs(tmp_path):
     script.write_text("strash\nmap\n")
     path = tmp_path / "request.json"
     request = _base_request(
-        sources=["adder.v"], hdl_toplevel="adder", synthesis={"abc_script": script.name}
+        sources=["adder.v"],
+        hdl_toplevel="adder",
+        synthesis={"abc_script": script.name, **effort},
     )
 
     def run(out):
@@ -311,15 +324,27 @@ endmodule
     assert report["netlist_sha256"]
 
 
-def test_inline_fast_mapping_with_delay_target():
-    from klayout_tools.synthesize_abc import liberty_command
+@pytest.mark.parametrize("fast", ["native", "inline"])
+@pytest.mark.parametrize("constrained", [False, True])
+def test_fast_generic_preserves_literal_liberty_script_path(fast, constrained):
+    command = synthesize_abc.liberty_command(
+        "cells.lib",
+        fast,
+        "+out/abc_mapping.script",
+        constrained=constrained,
+        delay_ps=400 if constrained else None,
+    )
+    assert command == "abc -liberty cells.lib -script ./+out/abc_mapping.script"
 
-    command = liberty_command(
-        "cells.lib", "inline", None, constrained=True, delay_ps=400
+
+@pytest.mark.parametrize("fast", ["native", "inline"])
+def test_constrained_fast_mapping_with_delay_target(fast):
+    command = synthesize_abc.liberty_command(
+        "cells.lib", fast, None, constrained=True, delay_ps=400
     )
     assert command == (
         "abc -liberty cells.lib -script +strash;dretime;retime,-o,-D,400;"
-        "map,-D,400;buffer;upsize,-D,400;dnsize,-D,400;stime,-p"
+        "map,-D,400;cleanup;buffer;upsize,-D,400;dnsize,-D,400;stime,-p"
     )
 
 
@@ -389,10 +414,17 @@ def test_custom_script_read_and_stage_errors(tmp_path, monkeypatch):
         )
 
 
-def test_inline_fast_without_constraints_has_no_sizing():
+@pytest.mark.parametrize(
+    ("fast", "expected"),
+    [
+        ("native", "abc -fast -liberty cells.lib"),
+        ("inline", "abc -liberty cells.lib -script +strash;dretime;map"),
+    ],
+)
+def test_fast_without_constraints_has_no_sizing(fast, expected):
     assert (
         synthesize_abc.liberty_command(
-            "cells.lib", "inline", None, constrained=False, delay_ps=None
+            "cells.lib", fast, None, constrained=False, delay_ps=None
         )
-        == "abc -liberty cells.lib -script +strash;dretime;map"
+        == expected
     )
