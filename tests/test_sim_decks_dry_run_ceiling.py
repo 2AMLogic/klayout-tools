@@ -18,12 +18,16 @@ import pytest
 from klayout_tools import sim, sim_batch_plan
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
-from test_sim_decks import TestBatchAsync, _FakeFleet, write_request
+from test_sim_decks import TestBatchAsync as _TestBatchAsync
+from test_sim_decks import _FakeFleet, write_request
 from test_sim_decks_batch_ceiling import _deck_batch
 
 #: The fleet file beside the request's provision script: each ``klt sim``
 #: profile's whole-job ceiling, read as ``fleet_config``.
-_FLEET_ENV = "BATCH_MAX_JOB_SECONDS=3600\nBATCH_SIMLONG_MAX_JOB_SECONDS=7200\n"
+_FLEET_ENV = (
+    "BATCH_MAX_JOB_SECONDS=3600\nBATCH_SIMLONG_MAX_JOB_SECONDS=7200\n"
+    "BATCH_SIMXLONG_MAX_JOB_SECONDS=14400\n"
+)
 _OVERHEAD_S = 120
 
 
@@ -55,7 +59,7 @@ def _timed(tmp_path, timeouts: tuple[int, ...], **batch) -> dict:
 
 
 def _submit_only(tmp_path, request: dict) -> dict:
-    return TestBatchAsync.run(
+    return _TestBatchAsync.run(
         tmp_path, request, submit_only=True, artifacts_dir=str(tmp_path / "out")
     )
 
@@ -63,7 +67,7 @@ def _submit_only(tmp_path, request: dict) -> dict:
 def test_fitting_list_reports_the_assessment_a_submit_reports(
     tmp_path, monkeypatch, capsys
 ):
-    calls = TestBatchAsync.install(monkeypatch, _FakeFleet({"state": "done"}))
+    calls = _TestBatchAsync.install(monkeypatch, _FakeFleet({"state": "done"}))
     request = _deck_batch(tmp_path)
 
     report = _dry_run(tmp_path, request)
@@ -87,16 +91,19 @@ def test_fitting_list_reports_the_assessment_a_submit_reports(
     [
         pytest.param("simlong", 7200, 60, False, id="simlong-fits"),
         pytest.param("simlong", 7200, 3600, True, id="simlong-over-ceiling"),
+        # Issue #10889: the same two decks fit the four-hour profile.
+        pytest.param("simxlong", 14400, 3600, False, id="simxlong-fits"),
+        pytest.param("simxlong", 14400, 7200, True, id="simxlong-over-ceiling"),
         pytest.param(None, 3600, 3600, True, id="default-profile-over-ceiling"),
     ],
 )
 def test_report_names_the_selected_profile_and_its_ceiling(
     tmp_path, monkeypatch, capsys, image_profile, ceiling_s, timeout_s, exceeds
 ):
-    """The three rows of the issue: the selected profile is readable from the
+    """The rows of issue #10488: the selected profile is readable from the
     report, and under the default ``warn`` an over-ceiling list stays
     ``valid`` with the stderr warning's own text at ``job_ceiling.warning``."""
-    calls = TestBatchAsync.install(monkeypatch, _FakeFleet({"state": "done"}))
+    calls = _TestBatchAsync.install(monkeypatch, _FakeFleet({"state": "done"}))
     (tmp_path / "batch-fleet.env").write_text(_FLEET_ENV)
     request = _timed(tmp_path, (timeout_s, timeout_s))
     if image_profile is not None:
@@ -126,8 +133,26 @@ def test_report_names_the_selected_profile_and_its_ceiling(
         assert "klt sim: warning:" not in err
 
 
+@pytest.mark.parametrize("missing", ["provision_script_path", "bucket"])
+def test_deck_dry_run_requires_the_script_and_bucket(tmp_path, missing):
+    request = _deck_batch(tmp_path, image_profile="simxlong")
+    del request["batch"][missing]
+
+    with pytest.raises(sim.SimError, match=rf"request\.batch\.{missing}"):
+        _dry_run(tmp_path, request)
+
+
+def test_deck_dry_run_requires_the_simxlong_key_once_configured(tmp_path):
+    request = _deck_batch(tmp_path, image_profile="simxlong")
+    (tmp_path / "batch-fleet.env").write_text("BATCH_MAX_JOB_SECONDS=3600\n")
+
+    with pytest.raises(sim.SimError, match="BATCH_SIMXLONG_MAX_JOB_SECONDS") as error:
+        _dry_run(tmp_path, request)
+    assert error.value.code == "batch_image_profile_invalid"
+
+
 def test_report_out_document_carries_the_assessment(tmp_path, monkeypatch, capsys):
-    TestBatchAsync.install(monkeypatch, _FakeFleet({"state": "done"}))
+    _TestBatchAsync.install(monkeypatch, _FakeFleet({"state": "done"}))
     out = tmp_path / "plan.json"
     path = write_request(tmp_path, _deck_batch(tmp_path, image_profile="simlong"))
     (tmp_path / "batch-fleet.env").write_text(_FLEET_ENV)
@@ -157,7 +182,7 @@ def test_text_output_states_the_list_and_no_unit_plan(
     """``--format text`` is as before: the deck list is counted by its decks,
     and no ``batch plan:`` line reads one slice's assessment as the list's
     plan (deck slicing is not the assessment's ``effective_hosts``)."""
-    TestBatchAsync.install(monkeypatch, _FakeFleet({"state": "done"}))
+    _TestBatchAsync.install(monkeypatch, _FakeFleet({"state": "done"}))
     argv = [
         "sim",
         str(write_request(tmp_path, _deck_batch(tmp_path))),
