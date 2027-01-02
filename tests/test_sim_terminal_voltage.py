@@ -158,7 +158,7 @@ def test_deck_dumps_before_linearize():
     assert "save all" in lines
     write = lines.index("write terminal_voltage.raw all")
     assert lines.index("tran 0.1n 10n") < write < lines.index("linearize")
-    assert "listing expand > terminal_voltage.listing" in lines
+    assert "listing expand > netlist.expanded.listing" in lines
 
 
 def _rawfile(names: list[str], rows: list[list[float]], plot="Transient Analysis"):
@@ -298,7 +298,7 @@ def test_truncated_transient_is_incomplete(tmp_path):
     (tmp_path / "terminal_voltage.raw").write_text(
         _rawfile(["v(d)"], [[0, 0], [5e-9, 1]])
     )
-    (tmp_path / "terminal_voltage.listing").write_text("  1 : m1 d 0 0 0 nm\n")
+    (tmp_path / "netlist.expanded.listing").write_text("  1 : m1 d 0 0 0 nm\n")
     block = tv.extract_corner(
         {"nm": _all(5.0)}, str(tmp_path / "dut.cir"), str(tmp_path), "0.1n 10n"
     )

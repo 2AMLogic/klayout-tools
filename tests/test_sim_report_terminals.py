@@ -145,9 +145,13 @@ def test_models_values_control_sources_and_extra_nodes(tmp_path):
     9 : f.x.f1 n 0 v.x.v1 2
    10 : a.x.a1 %vd [ b 0 c 0 ] %vd ( out 0 ) poly
    11 : .model np npn
+   11 : .model dmod d ( is=1e-14 )
    12 : .model x:rmod r rsh=1
    13 : .model nm nmos(level=14)
    14 : m.x.m2 d g 0 sub binned off w=1u
+   15 : .model binned.12 pmos level=   5.400000000000000e+01
+   16 : m.x.m3 d g 0 np.1 unlisted
+   17 : q.x.q3 c b np np
 """
     (entry,), diagnostics = _extract(tmp_path, ("X",), text)
     assert not diagnostics
@@ -163,7 +167,12 @@ def test_models_values_control_sources_and_extra_nodes(tmp_path):
         (None, ["n", "0"]),
         ("poly", ["b", "0", "c", "0", "out", "0"]),
         ("binned", ["d", "g", "0", "sub"]),
+        ("unlisted", ["d", "g", "0", "np.1"]),
+        ("np", ["c", "b", "np"]),
     ]
+    assert elements[9]["terminals"][3] == {"position": 4, "node": "sub", "name": "bulk"}
+    # Nothing in the listing says what this fourth node is.
+    assert elements[10]["terminals"][3] == {"position": 4, "node": "np.1"}
     assert [t["name"] for t in elements[0]["terminals"]] == ["anode", "cathode"]
     assert [t["name"] for t in elements[2]["terminals"]] == [
         "collector",

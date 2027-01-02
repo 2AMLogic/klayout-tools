@@ -16705,10 +16705,14 @@ to `x1.sub!`. Adding `.global sub!` to the body changes the fourth node to
   case at dot boundaries. Each corner returns one entry per path in request
   order. Selecting `X1` returns all three elements inside it, including any
   nested descendants, and excludes `X10`. The `X` calls themselves disappear
-  when ngspice flattens the circuit.
+  when ngspice flattens the circuit. A dotted name is used as written:
+  `R.foo` at the top level is `r.foo`, and inside `X1` it is `x1.r.foo`.
 - Each element gives its hierarchical `path`, card letter `kind`, model as
   listed (`null` for a device without a model), and all terminals in card
-  order. Positions start at 1. Only fixed terminal roles get a `name`.
+  order. Positions start at 1. Only fixed terminal roles get a `name`. The
+  fourth node of a MOS is named `bulk` for a planar `nmos`/`pmos` level, and
+  has no name for an SOI level (the back gate) or a VDMOS (the junction
+  temperature). A diode's optional temperature node has no name either.
   For example, selecting `x1.xr` can return an OSDI element `x1.xr.nr1`
   whose second terminal is `{"position": 2, "node": "x1.sub!"}`. Internal
   nodes such as `x1.xr.dt` are included too.
@@ -16911,7 +16915,7 @@ expanded circuit listing:
 ```
 set filetype=ascii
 write terminal_voltage.raw all
-listing expand > terminal_voltage.listing
+listing expand > netlist.expanded.listing
 ```
 
 With `options.report_terminals`, the two features share a single

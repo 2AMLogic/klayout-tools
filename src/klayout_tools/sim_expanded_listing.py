@@ -8,11 +8,17 @@ import re
 from dataclasses import dataclass, field
 from itertools import takewhile
 
-# ngspice lower-cases a redirect target and splits it on spaces. Keep the
-# existing voltage check's basename, relative to the corner directory.
-FILENAME = "terminal_voltage.listing"
+# Relative to the corner directory. ngspice lower-cases a redirect target and
+# splits it on spaces. The `netlist.expanded.` prefix is one
+# `sim_staging_data` refuses for a `filesource` data file, which would
+# otherwise be linked here and read back as the listing's text.
+FILENAME = "netlist.expanded.listing"
 COMMAND = f"listing expand > {FILENAME}"
 _LINE = re.compile(r"^\s*\d+\s*:\s*(\S.*)$")
+_LEVEL = re.compile(r"(?<![\w.])level\s*=\s*(\d+(?:\.\d*)?(?:e[+-]?\d+)?)", re.I)
+# r.x1.r1 is r1 of call x1: the device's letter, the calls down to it, each
+# starting with x, and its own name. A top-level r.foo is just named that.
+_HIERARCHICAL = re.compile(r"([a-z])\.(x.*\.\1.*)")
 
 
 @dataclass(slots=True)
@@ -27,6 +33,10 @@ class Expanded:
     has_cards: bool = False
     elements: list[Element] = field(default_factory=list)
     model_types: dict[str, str] = field(default_factory=dict)
+    #: The numeric ``level`` of each model card that has one.
+    model_levels: dict[str, float] = field(default_factory=dict)
+    #: One bin of each binned family: ``nm`` for ``.model nm.1``.
+    bins: dict[str, str] = field(default_factory=dict)
 
 
 def read(path: str, *, errors: str = "strict") -> Expanded:
@@ -49,12 +59,21 @@ def _add_card(listing: Expanded, card: str) -> None:
     if card.startswith((".", "*")):
         tokens = card.replace("(", " ").split()
         if len(tokens) >= 3 and tokens[0].lower() == ".model":
-            listing.model_types[tokens[1].lower()] = tokens[2].lower()
+            _add_model(listing, tokens[1].lower(), tokens[2].lower(), card)
         return
     name, *rest = card.split()
-    # m.x1.m1 is device m1 of x1. A top-level m1 has no type prefix.
     # ngspice converts a polynomial source to e.g. a$poly$e.x1.e1.
     instance = name.lower().removeprefix("a$poly$")
-    path = instance[2:] if instance[1:2] == "." else instance
+    nested = _HIERARCHICAL.fullmatch(instance)
+    path = nested[2] if nested else instance
     positional = list(takewhile(lambda token: "=" not in token, rest))
     listing.elements.append(Element(name[0].lower(), path, positional))
+
+
+def _add_model(listing: Expanded, name: str, kind: str, card: str) -> None:
+    listing.model_types[name] = kind
+    if level := _LEVEL.search(card):
+        listing.model_levels[name] = float(level[1])
+    family, _, number = name.rpartition(".")
+    if number.isdigit():
+        listing.bins[family] = name

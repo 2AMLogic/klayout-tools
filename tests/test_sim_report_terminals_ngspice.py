@@ -7,8 +7,10 @@ from pathlib import Path
 
 import pytest
 
+from helpers.sim_filesource import DATA, MODEL
 from helpers.tool_probes import SKIP_NO_NGSPICE as _SKIP_NO_NGSPICE
 from klayout_tools import sim, sim_checkpoint, sim_merge, sim_regrade_run
+from klayout_tools import sim_expanded_listing as listing
 
 pytestmark = [pytest.mark.usefixtures("real_build_identity_git"), _SKIP_NO_NGSPICE]
 
@@ -114,6 +116,101 @@ def test_presolves_including_aborted_sweep(tmp_path, analysis, status):
     assert not list(deck_path.parent.glob("*.listing"))
 
 
+# Card, its model and its terminals as `(node, name)`. The bulk is local to X1.
+_DEVICES = {
+    "m.bin d g 0 sub! nm w=1u l=1u": (
+        "nm",
+        [("d", "drain"), ("g", "gate"), ("0", "source"), ("x1.sub!", "bulk")],
+    ),
+    "m.soi d g 0 sub! soi w=1u l=1u": (
+        "soi",
+        [("d", "drain"), ("g", "gate"), ("0", "source"), ("x1.sub!", None)],
+    ),
+    "m.pow d g 0 jt case pm thermal": (
+        "pm",
+        [
+            ("d", "drain"),
+            ("g", "gate"),
+            ("0", "source"),
+            ("x1.jt", None),
+            ("x1.case", None),
+        ],
+    ),
+    "d.same 0 d d": ("d", [("0", "anode"), ("d", "cathode")]),
+    "d.hot 0 d tj dm thermal": (
+        "dm",
+        [("0", "anode"), ("d", "cathode"), ("x1.tj", None)],
+    ),
+}
+
+
+def test_ngspice_cards_resolve_models_and_roles(tmp_path):
+    """The model card of a binned MOS is `nm.1`, and the net `d` shares its
+    name with a diode model. Two devices carry temperature nodes, and every
+    name is dotted like ngspice's own hierarchy prefix."""
+    path = _write(tmp_path, names=["X1", "R.foo", "foo"])
+    (tmp_path / "body.cir").write_text(
+        """\
+.model nm.1 nmos level=54 lmin=0.1u lmax=2u wmin=0.1u wmax=2u
+.model soi nmos level=10
+.model pm vdmos (vto=0.7 kp=1 rthjc=0.1)
+.model d d
+.model dm d (is=1e-14 rth0=100)
+V1 d 0 1
+V2 g 0 1
+R.foo d 0 1k
+.subckt block d g
+"""
+        + "\n".join(_DEVICES)
+        + "\nRt jt 0 1\nRc case 0 1\nRj tj 0 1\nRb sub! 0 1k\n.ends\nX1 d g block\n"
+    )
+    (corner,) = sim.run_sim(path, backend="local")["corners"]
+    assert corner["status"] == "pass", corner["diagnostics"]
+    cell, dotted, stripped = corner["report_terminals"]
+    found = {
+        e["path"]: (e["model"], [(t["node"], t.get("name")) for t in e["terminals"]])
+        for e in cell["elements"]
+    }
+    for card, expected in _DEVICES.items():
+        assert found[f"x1.{card.split()[0]}"] == expected
+    assert [e["path"] for e in dotted["elements"]] == ["r.foo"]
+    assert stripped["status"] == "unmatched"
+
+
+def _stimulus_request(tmp_path, name, options):
+    (tmp_path / name).write_text(DATA)
+    (tmp_path / "body.cir").write_text(MODEL.format(file=f'"{name}"'))
+    request = {
+        "netlist": "body.cir",
+        "analysis": {"kind": "tran", "args": "0.1u 40u"},
+        "measurements": [{"name": "vmax", "spice": ".meas tran vmax MAX v(n)"}],
+        "options": options,
+    }
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(request))
+    return str(path)
+
+
+def test_listing_never_replaces_a_stimulus_file(tmp_path):
+    values = []
+    for options in ({}, {"report_terminals": ["a1"]}):
+        path = _stimulus_request(tmp_path, "terminal_voltage.listing", options)
+        (corner,) = sim.run_sim(path, backend="local")["corners"]
+        assert corner["status"] == "pass", corner["diagnostics"]
+        values.append(corner["measurements"][0]["value"])
+    assert values[0] == values[1] == pytest.approx(1, rel=0.01)
+    assert corner["report_terminals"][0]["status"] == "matched"
+    assert (tmp_path / "terminal_voltage.listing").read_text() == DATA
+
+
+def test_stimulus_under_the_listing_name_is_refused(tmp_path):
+    options = {"report_terminals": ["a1"]}
+    path = _stimulus_request(tmp_path, listing.FILENAME, options)
+    with pytest.raises(sim.SimError, match="reserves for its own outputs"):
+        sim.run_sim(path, backend="local")
+    assert (tmp_path / listing.FILENAME).read_text() == DATA
+
+
 def test_unrun_corner_preserves_selection_and_skip_reason(tmp_path):
     path = _write(tmp_path, names=["X1", "RL"], corners={"temperature_c": [27, 85]})
     # The scheduler always starts the first corner, even with an expired budget.
@@ -162,7 +259,7 @@ def test_option_off_leaves_deck_and_report_unchanged(tmp_path):
     deck_off = Path(off["artifacts"]["deck"]).read_text()
     assert "listing expand" not in deck_off
     assert (
-        deck_on.replace("listing expand > terminal_voltage.listing\n", "") == deck_off
+        deck_on.replace("listing expand > netlist.expanded.listing\n", "") == deck_off
     )
 
 

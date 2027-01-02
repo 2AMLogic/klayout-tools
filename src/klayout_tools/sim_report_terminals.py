@@ -94,11 +94,17 @@ def capture(names: tuple[str, ...], corner_dir: str) -> listing.Expanded | None:
 # Fixed node counts exclude values, gains, controlling source names, etc.
 # A coupling K references inductors and has no node terminals of its own.
 _FIXED = {
-    **dict.fromkeys("bcdfhilrvw", 2),
+    **dict.fromkeys("bcfhilrvw", 2),
     **dict.fromkeys("juz", 3),
     **dict.fromkeys("egosty", 4),
     "k": 0,
 }
+# These take optional nodes (bulk, substrate, temperature). ngspice reads the
+# first token past the required ones that names a model as the model.
+_REQUIRED = {"d": 2, "m": 3, "q": 3}
+# The MOS levels whose fourth node is the bulk. It is the back gate of an SOI
+# level and the junction temperature of a VDMOS, a model type of its own.
+_BULK_LEVELS = frozenset({0, 1, 2, 3, 4, 5, 6, 8, 9, 14, 49, 54, 68, 73})
 _NAMES = {
     **dict.fromkeys("rcilv", ("positive", "negative")),
     "d": ("anode", "cathode"),
@@ -116,8 +122,17 @@ def _xspice_nodes(tokens: list[str]) -> list[str]:
     return [t for t in re.split(r"[\s,\[\]()]+", ports) if t and not t.startswith("%")]
 
 
+def _model_card(name: str, kind: str, expanded: listing.Expanded) -> str | None:
+    """The listed ``.model`` an element's token names. Only a MOS can name the
+    family of its bins: ``nm`` for ``nm.1``."""
+    name = name.lower()
+    if name in expanded.model_types:
+        return name
+    return expanded.bins.get(name) if kind == "m" else None
+
+
 def _nodes_and_model(
-    element: listing.Element, models: dict[str, str]
+    element: listing.Element, expanded: listing.Expanded
 ) -> tuple[list[str], str | None]:
     kind, tokens = element.kind, element.positional
     if kind in _FIXED:
@@ -125,30 +140,38 @@ def _nodes_and_model(
         model = None
         if kind in "rcl":
             # A passive may carry a value, a model, or both in either order.
+            models = expanded.model_types
             model = next((t for t in tokens[count:] if t.lower() in models), None)
-        elif kind in "djosuwyz":
+        elif kind in "josuwyz":
             at = count + int(kind == "w")  # W's controlling voltage source
             model = tokens[at] if at < len(tokens) else None
         return tokens[:count], model
-    # A variable-length card (notably OSDI N) lists nodes up to its model.
-    # Work backwards so a net named after a model remains a net. A Q may
-    # carry area and "off" after the model. Binned models can lack a literal
-    # .model match, in which case the card itself still names the family.
-    at = next(
-        (i for i in reversed(range(len(tokens))) if tokens[i].lower() in models),
-        len(tokens) - 1,
-    )
-    if at > 0 and kind in "mq" and tokens[at].lower() == "off":
-        at -= 1
+    # Every other variable-length card (an OSDI N or XSPICE A) ends with its
+    # model, so a net named after a model remains a net.
+    at = len(tokens) - 1
+    if kind in _REQUIRED:
+        optional = range(_REQUIRED[kind], len(tokens))
+        at = next((i for i in optional if _model_card(tokens[i], kind, expanded)), at)
     nodes = tokens[:at]
     if kind == "a":
         nodes = _xspice_nodes(nodes)
     return nodes, tokens[at] if tokens else None
 
 
-def _element(element: listing.Element, models: dict[str, str]) -> dict[str, Any]:
-    nodes, model = _nodes_and_model(element, models)
-    names = _NAMES.get(element.kind, ())
+def _roles(kind: str, model: str | None, expanded: listing.Expanded) -> tuple[str, ...]:
+    """The names of the leading terminals, fewer where the model decides."""
+    names = _NAMES.get(kind, ())
+    if kind == "m":
+        card = _model_card(model or "", kind, expanded) or ""
+        planar = expanded.model_types.get(card) in ("nmos", "pmos")
+        if not planar or expanded.model_levels.get(card, 1) not in _BULK_LEVELS:
+            return names[:3]
+    return names
+
+
+def _element(element: listing.Element, expanded: listing.Expanded) -> dict[str, Any]:
+    nodes, model = _nodes_and_model(element, expanded)
+    names = _roles(element.kind, model, expanded)
     return {
         "path": element.path,
         "kind": element.kind,
@@ -173,7 +196,7 @@ def _matches(
         path = element.path
         while path:
             if path in found:
-                found[path].append(_element(element, expanded.model_types))
+                found[path].append(_element(element, expanded))
             path = path.rpartition(".")[0]
     return found
 
