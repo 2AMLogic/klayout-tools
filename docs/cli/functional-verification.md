@@ -2659,8 +2659,189 @@ clock inverters), and its `write_sdf` output contained ~303k `IOPATH` and
 The 20- and 45-minute figures are **lower bounds** on the combined
 annotation and simulation time for the two unfinished runs. Icarus emits
 no progress during annotation, so the transcript can go quiet after
-elaboration. Estimating runtime by `INTERCONNECT` count or setting a
-runtime warning threshold would require additional measurements.
+elaboration. Nearly all of that time is `$sdf_annotate` resolving instance
+names. klt estimates it before the build and warns when it is large, as the
+rest of this section describes.
+
+**Annotation time grows with the square of a flat netlist (issue #12559).**
+On Icarus 13.0 the time `$sdf_annotate` takes is linear in the number of
+`INTERCONNECT` entries for a given scope. For each entry it grows with the
+number of sibling instances whose names sort before the instances the entry's
+two endpoints name. A netlist the router wrote flat has every cell in one
+scope, so a netlist twice the size has twice the entries and twice the
+siblings: the time is roughly quadratic in the size of a flat netlist.
+
+The cause is a linear search. For each instance name in an endpoint,
+`get_port_handle` (`vpi/sys_sdf.c`, Icarus `v13_0`) calls
+`vpi_handle_by_name`, and vvp's `find_name` (`vvp/vpi_priv.cc`) compares the
+name with the objects of the scope one at a time until one matches. A scope's
+child instances are searched in byte order of their names, the order the
+compiler writes them in: capitals, then `_`, then lower case, with digits
+compared as characters, so `u10` precedes `u9`. An instance that no SDF entry
+names is compared all the same when its name sorts first.
+
+*A post-route netlist.* Reported in issue #12559 and not repeated here:
+klayout-tools 0.10.15, Icarus 13.0, cocotb 2.0.1, one simulator process on one
+CPU, `entries: "interconnect"`, `corner: "typ"`. The netlist is one flat module
+of about 131,000 cell instances. After klt's passes `$sdf_annotate` was given
+287,443 `INTERCONNECT` entries in two files (284,544 and 2,899). The simulator
+keeps the SDF open while it annotates, so its read offset
+(`/proc/<pid>/fdinfo/<fd>`) measures progress. Sampled against the
+simulator's CPU time:
+
+| `INTERCONNECT` entries read, in order | CPU time per entry |
+|---:|---:|
+| 1 – 17,764 | 3.0 ms |
+| 17,765 – 35,529 | 4.5 ms |
+| 35,530 – 53,294 | 7.3 ms |
+| 53,295 – 71,059 | 15.0 ms |
+| 71,060 – 88,824 | 15.3 ms |
+| 88,825 – 106,588 | 20.0 ms |
+| 106,589 – 124,353 | 23.5 ms |
+| 124,354 – 142,118 | 25.2 ms |
+| 142,119 – 159,883 | 33.8 ms |
+| 159,884 – 177,648 | 43.2 ms |
+
+The run was stopped at its 3,600 s budget after 3,440 CPU-seconds of
+annotation, with 177,648 of the first file's 284,544 entries read (62 %), the
+second file not begun and no test clock simulated. Neither transcript held a
+`VPI error`, an `SDF ERROR` or an `SDF WARNING`. A quadratic fit to the samples
+puts the end of that file near 8,800 CPU-seconds (2.4 hours). That figure
+extrapolates a rate that was still rising. It is not a measurement.
+
+*A PDK-free reproducer.* `scripts/measure_sdf_annotate_scaling.py` writes a
+flat chain of N buffers with escaped names, one `INTERCONNECT` entry per net,
+and a bench that only calls `$sdf_annotate` and `$finish`. It reports the `vvp`
+CPU time with the call minus the time without it. Measured on 2027-01-01 on a
+shared 16-vCPU worker with Icarus 13.0, one `vvp` process at a time:
+
+```bash
+uv run python scripts/measure_sdf_annotate_scaling.py 5000 10000 20000 40000
+```
+
+| Instances | `INTERCONNECT` entries | Comparisons | Annotation CPU time | Per entry | Per comparison |
+|---:|---:|---:|---:|---:|---:|
+| 5,000 | 4,999 | 2.5e7 | 1.46 s | 0.29 ms | 58 ns |
+| 10,000 | 9,999 | 1.0e8 | 6.46 s | 0.65 ms | 65 ns |
+| 20,000 | 19,999 | 4.0e8 | 22.01 s | 1.10 ms | 55 ns |
+| 40,000 | 39,999 | 1.6e9 | 99.65 s | 2.49 ms | 62 ns |
+
+Doubling the netlist multiplies the annotation time by about four.
+`Comparisons` is the count klt makes for the warning below: over every
+endpoint, the place of its instance among the instances of its scope in byte
+order.
+
+The next table keeps the chain of 5,000 and its 4,999 entries, and adds 20,000
+objects that no entry names (`--extra <kind> 20000`). It comes from a later
+session on the same worker, which was less loaded:
+
+| Added to the 5,000-instance chain | `--extra` | Annotation CPU time |
+|---|---|---:|
+| Nothing | | 1.15 s |
+| Instances whose names sort before the chain's | `instances-before` | 10.90 s |
+| Instances whose names sort after the chain's | `instances-after` | 1.22 s |
+| Instances inside one child module | `child-instances` | 1.10 s |
+| Nets driven by an `assign`, named to sort before the chain's | `nets-before` | 14.16 s |
+| Nets driven by an `assign`, named to sort after the chain's | `nets-after` | 13.99 s |
+| Wires that nothing drives | `undriven-nets` | 1.07 s |
+
+In that session the chain of 10,000 took 4.42 s, and 2.19 s with every second
+entry removed (`--entries 5000`). The rate per comparison moved between 45
+and 65 ns with the load on the worker, so compare rows within one table. At
+131,000 instances with 2,000 evenly spaced entries
+(`131000 --entries 2000`) the annotation took 32.70 s for 2.6e8 comparisons,
+125 ns each, on the worker at its busiest. The time per comparison rises with
+the size of the scope, so a large netlist is slower than the square law
+predicts from the small cases.
+
+Nets are a mixed case. A net that a cell output drives costs nothing. The
+first two rows differ by 2.0e8 comparisons and 9.75 s, 49 ns each, and at
+that rate the chain's own 2.5e7 comparisons account for the whole of the
+first row, which leaves no time for its 4,999 nets. A net that a continuous
+assignment in the scope drives is compared on every lookup, wherever its
+name sorts. vvp registers a net ahead of the scope's instances when it has
+already read the net's driver, and after them otherwise (`vvp/words.cc`). A
+wire that nothing drives is discarded by the compiler.
+
+**The slow-annotation warning (issue #12559).** Before the build, klt counts
+the comparisons for the files `$sdf_annotate` will read and the sources the
+build compiles: for every `INTERCONNECT` endpoint and every instance name in
+its path, the place of that instance among the instances of its scope. The
+entries are the ones the report's `interconnect_delays` counts, in any keyword
+case, spacing or commenting SDF allows. Above 1,000,000,000 comparisons klt
+prints one line on stderr. This is the line for a flat chain of 32,000 cells:
+
+```text
+klt functional-verification: warning: options.sdf: Icarus Verilog will resolve the 31999 INTERCONNECT entries of this SDF with about 1.0e+09 instance-name comparisons, an estimated 51 s to 4 min of $sdf_annotate in each simulator process. It prints nothing meanwhile, and no test starts until it ends. The time grows with the number of instances in one scope: see 'Runtime of a large annotated run' in docs/cli/functional-verification.md
+```
+
+The two times are the count at 50 ns and at 250 ns per comparison. 50 ns is
+near the rate of the small cases above, which ran at about 45 to 65 ns.
+125 ns was measured at 131,000 instances, and the reported run needed at
+least 165 ns in its slowest sample (43.2 ms for an entry whose two lookups
+compare at most about 262,000 names). 250 ns is twice the largest rate
+measured here: an allowance for longer names and larger cell models, not a
+measurement. The bound is therefore about one to four minutes of annotation,
+and the times are an order of magnitude. Entries spread evenly over a flat
+scope of 131,000 instances cost 131,000 comparisons each, so 284,544 of them
+come to 3.7e10, which the line gives as 31 min to 2.6 h.
+
+klt prints the line once per build, when its own SDF passes end, under either
+`--format` and for a cocotb or a Verilog bench alike. Other warnings of a
+`--format json` run wait for the report. This one does not, because a caller
+that stops the run during annotation gets no report. Standard output is
+still one JSON document. A run that prints the line and then fails leaves it
+on stderr ahead of the error envelope (see
+[Error shape](../json-contract.md#error-shape)). The line is not in the
+report.
+
+The count leaves three things out:
+
+- Nets driven by an `assign`, above. A routed netlist has few of them.
+- Under `entries: "all"`, Icarus also looks up each `CELL`'s `INSTANCE` among
+  the same siblings. For the chain of 10,000, an SDF of 10,000 cells with one
+  `IOPATH` each (`--iopath-cells`) took 3.29 s to annotate, and 0.83 s for
+  5,000, against 4.42 s for the 10,000-instance chain's `INTERCONNECT`
+  entries in the same session. Read the estimate as a floor under `all`.
+- A scope whose module klt cannot read as a gate-level netlist has no instance
+  list. klt then counts nothing and prints nothing. An ANSI port header
+  (`module top (input a, ...)`), one parameterized instance
+  (`buf1 #(.W(2)) u1 (...)`), one instance array (`buf1 u [1:0] (...)`), one
+  attribute (`(* keep *)`) or one compiler directive (`` `ifdef ``) in the
+  module is enough for that.
+
+The count follows the size of each scope, not of the design, so two changes
+to the netlist shorten the annotation. A netlist written with its hierarchy
+has fewer siblings per lookup: the instances inside a child module cost
+nothing in the table above. Instances that no SDF entry names, such as fill,
+tap and decap cells, are compared whenever their names sort first, and a name
+in capitals sorts before every name that starts with `_` or a lower-case
+letter. Writing the simulation netlist without them removes those
+comparisons.
+
+**All-zero entries are still annotated (issue #12559).** On the reported
+netlist 140,585 of the 287,443 entries (49 %) are zero at every corner.
+Removing them would halve the annotation work without changing how it scales.
+klt removes only the four zero-delay classes above, which Icarus cannot
+annotate, because an entry that adds no delay still decides the order of
+events within a time step. Icarus inserts a path node on the net for every
+annotated entry, whatever its value (`vpi_handle_multi` in
+`vvp/vpi_priv.cc`). In a fixture of two flops clocked through unequal buffer
+chains, the clock arcs are `(0.000:0.000:0.001)` and the data arc between the
+flops is zero at every corner. At `-T typ`, where every one of those delays
+is zero:
+
+| SDF given to Icarus | Second flop after the first clock edge |
+|---|---|
+| All entries | `0`: it sampled the old value, a correct shift |
+| The all-zero data arc removed | `1`: the new value raced through |
+| No annotation | `0` |
+
+`-gno-specify` does not change the result.
+`tests/test_functional_verification_sdf_annotation_warning.py` repeats all of
+it on Icarus. `interconnect_delays.total` therefore still counts every
+all-zero entry outside those four classes, and an all-zero file still
+reports `0 of N` with all N entries annotated.
 
 Use `testbench.testcase` to select one `@cocotb.test()` per invocation. On
 the pinned cocotb line (2.1), deselected tests are absent from the report.

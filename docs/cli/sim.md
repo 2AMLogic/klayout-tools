@@ -2471,6 +2471,9 @@ were never launched, so with both present `unrun_units` is the larger. A lost sh
 identified by `corners[].diagnostics[].code`, not by `status` (it stays
 `error`). The client does not re-launch these itself; fleet `reconcile` owns
 that ([#5364](https://github.com/2AMLogic/klayout-tools/issues/5364)).
+Shards whose paid launch is unconfirmed are listed by job ID in
+`unconfirmed_launches`, with their
+[recovery commands](#blocking-shard-unconfirmed) on stderr.
 Before [#10998](https://github.com/2AMLogic/klayout-tools/issues/10998)
 `unrun_units` counted only these six codes and a worker-skipped corner raised
 no signal at all.
@@ -3058,6 +3061,67 @@ map could launch a job twice. Keep the map and follow the
 [recovery steps](#split-submit-unconfirmed) in the message. Use the map
 for `--attach` and individual job IDs for
 `--job-status` and `--cancel`.
+
+<a id="blocking-shard-unconfirmed"></a>
+**A blocking sharded run names its unconfirmed jobs**
+([#12626](https://github.com/2AMLogic/klayout-tools/issues/12626)). A blocking
+run split over several jobs (corner `--hosts`, or a deck list under
+`max_units_per_job`) reports the shards that finished and exits `4`, so it has
+no error message to carry recovery commands. Its report lists every job left
+`launching` with `launch_outcome_unknown: true` in
+`environment.remote.unconfirmed_launches`, as `{"index", "job_id"}` objects in
+shard order. `index` is the row's index in `batch-shards.json` as this run left
+it. A corner `--resume` plans the unfinished units again and can renumber the
+row, so match a job across runs by its ID. The field is absent when no launch is
+unconfirmed. That includes a timed-out launch that the inventory or a status
+confirmed: the job is polled and collected as usual.
+
+After the report, stderr carries one notice, under `--format json` and `text`
+alike:
+
+```text
+klt sim: notice: 2 batch job(s) of this run have an unconfirmed paid launch: the launch command's outcome is unknown, and neither the fleet inventory nor a job status confirmed it. Each may still start: klt sim neither cancelled it nor launched it again. --resume with the same request, flags and -o directory checks each recorded job again and collects it once it is confirmed. While a launch stays unconfirmed, --resume submits nothing in its place.
+klt sim: notice: batch job klt-sim-0123456789ab (shard 0): check it with `klt sim grid.json --job-status klt-sim-0123456789ab`. To abandon it, run `klt sim grid.json --cancel klt-sim-0123456789ab`: that cancels this job only.
+klt sim: notice: batch job klt-sim-ba9876543210 (shard 3): check it with `klt sim grid.json --job-status klt-sim-ba9876543210`. To abandon it, run `klt sim grid.json --cancel klt-sim-ba9876543210`: that cancels this job only.
+klt sim: notice: after a cancel, repeat --job-status until the job reads cancelled, done, failed or timeout, then repeat the run with --resume, which submits a cancelled job's units as a new job. For later submissions, KLT_BATCH_MAX_LAUNCHES (for instance KLT_BATCH_MAX_LAUNCHES=1) sets how many launch commands one klt process runs at once: the shards of one request and the members of one --batch-set share it, and separate klt processes each have their own. A launch timeout alone does not show that this host was short of CPU or that the fleet refused the launch for capacity.
+```
+
+- **One line per job.** Each line names one job and its two commands, with the
+  request path quoted for a shell. Both commands read the fleet (bucket,
+  region, profile) from the request file, so they reach the fleet the job was
+  submitted to. If a flag overrode a `batch` field of that file, see the note
+  on a request copy in the [steps below](#split-submit-unconfirmed). No line
+  names a collected or running sibling, and none passes the shard map to
+  `--cancel`, which [cancels every uncollected job](#cancel-shard-map).
+- **Nothing is cancelled or launched again.** The exit code, the map rows and
+  the units' diagnostics (`lost_shard` for corners, `batch_launch_unknown` for
+  decks) are unchanged. The stderr hint to rerun with `--resume` still
+  prints for corners; this notice says what that resume does for these jobs.
+- **`--resume` keeps the job.** It checks the inventory and the job's status
+  again and collects the job once either confirms it. Until then it reports the
+  shard's units as errored, prints the notice again and submits nothing in
+  the job's place. A shard-map `--attach` that reads no state for the job
+  prints the notice too. After a cancel, a corner resume
+  [submits the shard's units as a new job](#resume-cancelled-shard) and a deck
+  resume [submits the cancelled job's decks](#resume-deck). A cancelled job
+  [can come back `running`](#cancel-can-come-back), so recheck `--job-status`
+  before resuming.
+- **A map `--resume` refuses**
+  ([which command](#incomplete-run-recovery-action)). The notice then names
+  the plain `--attach` of the map: it checks each recorded job, collects one
+  that ran and never submits a job in its place. Run a cancelled job's units
+  from a request narrowed to them.
+- **The launch limit.** The last line names `$KLT_BATCH_MAX_LAUNCHES`
+  ([launch limit](#launch-limit)). The limit is per `klt` process: the shards
+  of one request and the members of one `--batch-set` share it, and requests
+  started as separate `klt` processes are not held to one another's limit.
+  Submit them as one `--batch-set` to bound their launches together. A timeout
+  shows only that the launch command did not finish within
+  `batch.launch_timeout_s`. It does not show that the submitting host was
+  short of CPU, and it is not a capacity refusal, which has its own codes.
+- **`--batch-set`** prints no such notice. The set names each uncollected job
+  itself ([below](#submitting-a-set-of-requests---batch-set-2869)), and a
+  member's report still carries `unconfirmed_launches`.
 
 The shard map or single-job receipt records `launch_outcome_unknown: true`
 before the paid `launch` command runs, and clears it once the command reports
@@ -4099,7 +4163,9 @@ klt checks that the resolved bucket and jobs prefix match the provisioner's lite
 If it cannot confirm the match, it exits before invoking the provisioner.
 `--cancel` conflicts (exit `2`) with `--dry-run`, `--submit-only`, `--wait-for-capacity`, `--attach`, `--job-status`, a
 non-`batch` `--backend`, and `--batch-set`. To cancel every job of a sharded
-run at once, pass its shard map ([below](#cancel-shard-map)). A cancelled job read with `--job-status` reports
+run at once, pass its shard map ([below](#cancel-shard-map)); for every job of
+a stopped `--batch-set`, pass its set manifest
+([below](#cancel-set-manifest)). A cancelled job read with `--job-status` reports
 `terminal: true, known_state: true`; `--attach <job id>` or a blocking run on
 one fails fast with `error.code: "batch_job_cancelled"` instead of waiting on
 or collecting a job whose results will never come. `--attach <shard map>` on
@@ -4113,7 +4179,9 @@ the other shards' results ("Collecting a partial result",
 `klt sim [request.json] --cancel <dir>/batch-shards.json` cancels, one at a
 time, every job the map of a split corner or `decks` run records as possibly
 live. The bare name `batch-shards.json` or a path with a directory selects
-the map form. The file must be named `batch-shards.json`. Other bare names,
+the map form. The file must be named `batch-shards.json`. A file named
+`set-manifest.json`, with or without a directory, selects the
+[set form](#cancel-set-manifest) instead. Other bare names,
 including `nightly.json`, are job IDs. The flag conflicts above apply, and no
 `--list-jobs` is needed first. Stop the run that owns the map before cancelling: while a `klt
 sim` run on this host owns the map's directory, the command exits `1` with
@@ -4224,6 +4292,139 @@ authorizes nothing: `--resume` still reads each job's status, and replaces a
 cancelled one only while the fleet inventory lists no instance for it
 ([below](#resume-cancelled-shard)). Exit `0` here has the same limit as for one
 job ([a cancelled job can come back `running`](#cancel-can-come-back)).
+
+<a id="cancel-set-manifest"></a>
+**Cancelling every job of a stopped set**
+([#12616](https://github.com/2AMLogic/klayout-tools/issues/12616)).
+A `--batch-set` client that is stopped leaves its jobs on the fleet. A
+member's `batch-receipt.json` names one job, so collecting job IDs from the
+receipts misses every earlier attempt of a retried member and all but one
+shard of a sharded one. The set's manifest lists them all in
+`requests[].job_ids`:
+
+```bash
+klt sim --cancel out/set-manifest.json --format json
+```
+
+`klt sim [request.json] --cancel <dir>/set-manifest.json` cancels, one at a
+time, every distinct job ID the manifest lists, whatever its member's `status`
+(`error`, `running`, `pass`, ...). A finished job is reported `finished` and
+keeps its result. Nothing is submitted or launched. The file must be named
+`set-manifest.json`; the bare name selects the file in the current directory
+and is never sent as a job ID. Stop the set first: a running set owns its
+manifest, wherever its members' directories are, and while it does, or while
+another `klt sim` run on this host owns the manifest's directory or one under
+it, the command exits `1` with `error.code: "outdir_locked"`. The flag conflicts above
+apply. Run the command from the directory the set was run from, so that a
+relative `requests[].dir` or `requests[].request` still names the member's
+directory or request file.
+
+**How klt verifies the fleet.** A version 1 set manifest records no destination.
+Before writing to the manifest or sending the first cancel, klt resolves one
+fleet as it would for a single job ID. The optional positional request,
+`$KLT_BATCH_*` settings and `batch-fleet.env` supply the destination, in that
+order. The provisioner's bucket and jobs prefix must match, and klt must know
+the region. Every member with jobs must pass the following checks.
+
+- **Local records.** In each member's `requests[].dir`, klt checks
+  `batch-receipt.json`, `batch-shards.json` and the earlier deck jobs in
+  `batch-deck-jobs.json`. A newer run can replace a receipt or shard map,
+  leaving the archive as the only record of a job's region. For jobs in
+  that member's `job_ids`, the jobs prefix, region, profile and bucket
+  digest must agree wherever recorded, including in each job's `location`.
+  Unrelated archived jobs do not select the fleet.
+- **Member requests.** klt resolves each readable `requests[].request` as
+  it did for submission. For example, a member without a `batch.profile`
+  inherits `$KLT_BATCH_PROFILE`, then `BATCH_SUBMIT_PROFILE` from
+  `batch-fleet.env`, then the default profile. A positional request cannot
+  override a conflicting member profile. The bucket can come from
+  `$KLT_BATCH_JOB_BUCKET`. klt reads fleet defaults beside each member's
+  provision script, set in the request or by `$KLT_BATCH_PROVISION_SCRIPT`.
+  Restore any edited requests and the original settings before cancelling.
+- **Region.** A member's record or request must establish the region.
+  A launch refused for capacity leaves no receipt for that job. If the
+  request leaves the region to the environment, another member's record can
+  establish it only if that member also relied on the environment and used
+  the same provision script setting. Checking the store alone cannot tell
+  where an instance runs. In the wrong region the provisioner can report
+  `cancelled` while the instance keeps running.
+- **Job store.** A corner receipt omits the bucket. If a job's own records
+  and the member's explicit request settings together leave its bucket or
+  prefix unknown, klt checks for that job's `job.json` in the resolved store
+  with a read-only S3 `HeadObject` request. This includes earlier attempts
+  absent from the latest receipt. Current defaults alone cannot prove the
+  store used at submission. An unavailable request requires a recorded
+  region and the same store verification for each job.
+
+The command exits `1` without cancelling or writing anything in these cases.
+
+- `batch_set_manifest_invalid` means the supplied path cannot be opened or
+  the manifest is malformed or inconsistent. klt requires schema version
+  `1`, each member's `index` to match its position, a nonempty `request`
+  and a list of distinct valid `job_ids`. Both a non-null `job_id` and
+  every saved `cancel` record's ID must occur in that member's list.
+  Saved records must have valid, consistent fields and at most one entry
+  per job in a member. Duplicate JSON keys and non-finite numbers are
+  rejected throughout the manifest.
+- `batch_set_destination_unverified` means a destination conflicts, a
+  required file is unreadable, a region is unknown, or a required
+  `job.json` check failed or found no job. If members used different
+  fleets, cancel each job separately with `--cancel <job-id>` on its own
+  fleet.
+- The single-job check also refuses a bucket or jobs prefix that differs
+  from the provisioner's own.
+
+Each job is cancelled through the single-job path, with the per-job store
+check before each send. One job's failure does not stop the rest, and a run
+sends each cancel once. `jobs[].outcome` and `resolved` mean what they do for
+a [shard map](#cancel-shard-map): `cancelled` and `finished` are resolved,
+`nothing_to_cancel` only with a terminal `status_state`, and `unterminated`,
+`failed` and `unknown` are not. The envelope (stdout, for exit `0` and `4`
+alike):
+
+| Field | Description |
+| ----- | ----------- |
+| `schema_version` | `1` |
+| `manifest_path` | The manifest path as given |
+| `status` | `"complete"` when every job is resolved and recorded, else `"incomplete"` |
+| `bucket`, `region` | The resolved destination |
+| `attempted`, `unresolved` | Cancels sent by this run; entries of `jobs[]` not resolved |
+| `unresolved_job_ids`, `unrecorded_job_ids` | The jobs that still need attention: not resolved, and those whose outcome could not be written to the manifest |
+| `jobs[]` | One per distinct job ID, in manifest order: `index` and `request` (the first member listing it), `member_status` (that member's `status`), `job_id`, `job_uri`, `outcome`, `attempted` (`false` if this run sent no cancel), `resolved`, `recorded`; and when present `attempted_at`, `detail`, `error_code`, `status_state`, `hint`, `warnings`, `unterminated_instances`, `previous_outcome`, `record_error` |
+| `skipped[]` | A later member's listing of a job an earlier member lists: `index`, `request`, `member_status`, `job_id`, `reason` (`"listed by member N"`). The job is sent once |
+
+Exit `0` means `status: "complete"`; exit `4` means `"incomplete"`; `1` is a
+refusal before any cancel; `2` a usage error. The text format prints one line
+per job with its member and outcome, the totals, and the IDs that still need
+attention.
+
+**The manifest keeps the outcomes.** Each member gains a `cancel` list with
+one record per job of its `job_ids` that was sent (`job_id`, `attempted_at`,
+`outcome` and the detail fields), written as `unknown` before the command is
+sent and again with the result, so an interrupted cancel leaves a true record.
+No other field changes: `status`, `job_id`, `job_ids`, `attempts` and `dir`
+stay as the set left them, as do the file's permissions, and each write starts
+from the manifest on disk. If a write fails, the remaining jobs are still cancelled, and the report names
+the unrecorded IDs with their outcomes. Before each send klt rereads the
+manifest. If it no longer lists the job under the same member and request,
+because the set was run again, the job is reported `failed` with
+`attempted: false` and `record_error`, and nothing is sent for it. A new run
+of the set writes a new manifest, without the `cancel` records of the old
+one's jobs.
+
+**Running it again** sends nothing for a job whose record is resolved and
+sends the cancel again for every other one, `unknown` included, with the
+earlier result as `previous_outcome`. For a set whose job A had finished,
+whose job B was refused with nothing to cancel while still `pending`, and
+whose job C was cancelled, the first run exits `4` and names B; a repeat
+sends only B; and once B is resolved, a further repeat sends nothing and
+exits `0`. Exit `0` has the same limit as for one job
+([a cancelled job can come back `running`](#cancel-can-come-back)), and the
+records authorize nothing: `--resume` of the set reads each member's own
+state as before.
+
+Jobs a member's `batch-shards.json` names but the manifest does not are not
+covered; cancel such a member's map [as above](#cancel-shard-map).
 
 **List jobs on the fleet.** Run `klt sim --list-jobs --format json` to see
 which jobs have pending or running instances and how much fleet capacity
@@ -5190,7 +5391,9 @@ made. Things worth knowing:
   say, and `--batch-set` members share the limit. The default is half of the
   process's subprocess slots, which number the host's CPU count held between 2
   and 8: **1** on a host with up to 3 CPUs, **2** on 4 or 5, **3** on 6 or 7,
-  and **4** from 8 CPUs up. `$KLT_BATCH_MAX_LAUNCHES` (a positive integer;
+  and **4** from 8 CPUs up. The count is the host's (`os.cpu_count()`), not a
+  cgroup CPU quota, so set the variable yourself on a client limited to fewer
+  cores. `$KLT_BATCH_MAX_LAUNCHES` (a positive integer;
   blank counts as unset) overrides it. A value above one less than the
   subprocess slots is lowered to that, so a status poll always has a slot. A
   value that is not a positive integer is a configuration error, reported before
@@ -5201,6 +5404,8 @@ made. Things worth knowing:
   trade-off:** a launch command can take minutes, so with capacity free a large
   `--hosts` or `--batch-set` run now launches its jobs more slowly (up to 8
   commands ran at once before). Raise the variable on a host with CPU to spare.
+  A blocking sharded run that ends with unconfirmed launches
+  [names the variable](#blocking-shard-unconfirmed) beside its recovery commands.
   Time queued counts against `capacity_wait_s`, but the queue never ends a
   launch: a job whose budget ran out while queued still gets its attempt. Under
   `--batch-set`, a job queued before its first attempt is not counted as stuck
@@ -6428,13 +6633,28 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   `klt sim: batch job <id> (<request>): submitted`, and a resume announces
   itself the same way (`klt sim: <request>: job interrupted (Spot reclaimed);
   resuming member (retry 1 of 2) in 5s`). The aggregate envelope is
-  unchanged.
+  unchanged. The set owns this file until it ends
+  ([#12616](https://github.com/2AMLogic/klayout-tools/issues/12616)): a second
+  set that would write the same manifest, or one started while `--cancel` is
+  working through it, exits `1` with `error.code: "outdir_locked"` before it
+  submits anything. Two sets that start from requests in the same directory
+  share the default manifest, so give each its own `-o`. If the manifest path
+  is a symbolic link, the set exits `1` before launching any member. Choose
+  another output directory so the set can lock and replace its manifest.
 - **After a killed client.** If the client is killed mid-wait (for example by
   a caller timeout), the manifest keeps the last state it wrote: the request
   stays `running`, and `job_id` is `null` for a request with more than one
   shard job (the ids are in `job_ids`). The manifest is not rewritten on
   resume-time inspection; `--resume` ignores the manifest status and
   re-derives each request's state from its own `batch-shards.json`.
+- **Cancelling a stopped set.** A stopped client leaves its jobs on the
+  fleet, and a retried or sharded member has more jobs than its
+  `batch-receipt.json` names. `klt sim --cancel <outdir>/set-manifest.json`
+  cancels every job in `requests[].job_ids`, records each outcome in the
+  manifest and exits `4` until all are settled; repeating it retries only the
+  unsettled ones
+  ([Cancelling every job of a stopped set](#cancel-set-manifest),
+  [#12616](https://github.com/2AMLogic/klayout-tools/issues/12616)).
 - **Batch only, never local.** The backend is forced to `batch` (`--backend`
   other than `batch` is a usage error, exit `2`); a refused or failed request is
   reported, never re-run on local ngspice. `--plot` and `--op-lint` cannot be
@@ -8310,6 +8530,7 @@ release segment:
 | `options.osdi_preload` | `options.osdi_preload` is set and non-empty | `0.7.0` |
 | `osdi_pdk_relative` | The worker receives a PDK-relative preload object. The mandatory preflight checks the installed CLI. | `0.9.3` release segment |
 | `filesource_data` ([#11656](https://github.com/2AMLogic/klayout-tools/issues/11656)) | The job ships a `filesource` data file. The mandatory preflight checks that the installed CLI links it. | `0.10.15` release segment |
+| `options.report_terminals` ([#12543](https://github.com/2AMLogic/klayout-tools/issues/12543)) | The request selects [flattened device terminals](#flattened-device-terminals). Batch and remote also probe the worker CLI because older builds silently ignore the option. | `0.10.19` release segment (**mandatory**) |
 | `checks.terminal_voltage` ([#12146](https://github.com/2AMLogic/klayout-tools/issues/12146)) | `checks.terminal_voltage` is declared; checked before launch against the published batch image (**mandatory**: refused even under `runner_version_check: warn`, since an older worker would not run the check). A development build can share the release segment, so the worker's own CLI is also probed before launch | `0.10.17` release segment (**mandatory**) |
 | `decks[].reduce` ([#12336](https://github.com/2AMLogic/klayout-tools/issues/12336)) | a `decks[]` entry declares `reduce`; checked before launch against the published batch image (**mandatory**: refused even under `runner_version_check: warn`, since an older worker would skip the reduction and return the rawfiles). A development build can share the release segment, so the worker's own CLI is also probed before launch | `0.10.17` release segment (**mandatory**) |
 | `options.require_model_library_closure` ([#12406](https://github.com/2AMLogic/klayout-tools/issues/12406)) | `options.require_model_library_closure` is `true`; checked before launch against the published batch image (**mandatory**: refused even under `runner_version_check: warn`). A development build can share the release segment, so the worker's own report is also probed for `environment.model_library_closure` before launch. See [Requiring closure reporting](#requiring-closure-reporting) | `0.10.17` release segment (**mandatory**) |
@@ -17215,6 +17436,106 @@ only a rawfile whose extraction failed stays, as the evidence behind its
 - Inside `analysis_steps[]` (exit 1): no per-step stress is implemented.
 - AC/noise/DC analyses; one window per entry.
 
+## Flattened device terminals
+
+Use `options.report_terminals` to see which nodes ngspice connects to a device
+inside a subcircuit. For example, save this body as `body.cir`. The top-level
+source `Vsub` drives `sub!`, but the name inside `blk` is local to each call.
+
+```spice
+.model nm nmos level=1
+.subckt blk a b
+R1 a b 10k
+C1 b 0 1p
+M2 a b 0 sub! nm w=1u l=10u
+.ends
+V1 n1 0 1
+X1 n1 n2 blk
+RL n2 0 1k
+Vsub sub! 0 0
+```
+
+Save the request as `request.json` and run `klt sim request.json --format json`.
+
+```json
+{
+  "netlist": "body.cir",
+  "analysis": {"kind": "op"},
+  "options": {"report_terminals": ["X1.M2"]}
+}
+```
+
+The first entry in `corners[0].report_terminals` shows that the bulk resolves
+to `x1.sub!`. Adding `.global sub!` to the body changes the fourth node to
+`sub!`. Passing it as a port also works. Change the declaration to
+`.subckt blk a b sub!` and the call to `X1 n1 n2 sub! blk`.
+
+```json
+{
+  "instance": "X1.M2",
+  "status": "matched",
+  "elements": [{
+    "path": "x1.m2", "kind": "m", "model": "nm",
+    "terminals": [
+      {"position": 1, "name": "drain", "node": "n1"},
+      {"position": 2, "name": "gate", "node": "n2"},
+      {"position": 3, "name": "source", "node": "0"},
+      {"position": 4, "name": "bulk", "node": "x1.sub!"}
+    ]
+  }]
+}
+```
+
+- Supply a non-empty array of non-empty path strings. Paths match without
+  regard to case. Each corner returns one entry per path in request order.
+  A subcircuit path selects all its descendants. For example, `X1` selects
+  all three elements inside it and excludes `X10`. The `X` calls themselves
+  disappear when ngspice flattens the circuit. Calls and primitive devices
+  require their full names, including any dots. Selecting `X1.M2` excludes a
+  sibling named `X1.M2.copy`. Use `X1` to select both. A separate call named
+  `X1.mos` is not part of `X1`. The report omits resistors, capacitors and
+  inductors that ngspice ignores because their cards end after the nodes.
+  For example, `Rb sub! 0` is ignored and `Rb sub! 0 r=1k` is included.
+- Each element gives its hierarchical `path`, card letter `kind`, model as
+  listed (`null` for a device without a model), and all terminals in card
+  order. Positions start at 1. Only fixed terminal roles get a `name`. The
+  fourth node of a MOS is named `bulk` for a planar `nmos`/`pmos` level, and
+  has no name for an SOI level (the back gate), a VDMOS (the junction
+  temperature) or an unrecognized level. A diode's optional temperature
+  node has no name either.
+  For example, selecting `x1.xr` can return an OSDI element `x1.xr.nr1`
+  whose second terminal is `{"position": 2, "node": "x1.sub!"}`. Internal
+  nodes such as `x1.xr.dt` are included too.
+- An unconnected XSPICE port retains its position with a JSON `null` node.
+  For example, `A1 din clk null null dout null ff` has
+  `{"position": 3, "node": null}` and `{"position": 5, "node": "dout"}`.
+  The disconnected ports share no net. A node named `null` on a resistor
+  remains the string `"null"`.
+- An unmatched path has `status: "unmatched"`, `elements: []` and a
+  `terminal_instance_unmatched` warning naming the path. If the listing is
+  missing, unreadable or truncated, or the corner never ran, every path has
+  `status: "listing_unavailable"` and `elements: null`. The corner emits a
+  `terminal_listing_unavailable` warning. The same happens when a flattened
+  name fits two different calls, such as a call `X1.X2` beside a call `X2`
+  inside `X1`, both to the same subcircuit.
+
+The report observes connectivity without grading the tie. Compare the
+returned nodes with the expected ones. The example has no graded checks,
+so a successful solve gives a passing corner and an overall `not_checked`
+(exit 4). The runner takes `listing expand` after corner setup and before the
+analysis, so nodes remain available if the solve fails. It also takes
+`listing logical`, which shows the calls and device names before flattening.
+It removes both after reading them, even with `options.keep_artifacts`.
+
+Use one ngspice `op`, `dc`, `ac` or `tran` analysis. Invalid selections,
+`analysis_steps`, `analysis.passes`, `twoport`, `decks`, `commands` and
+`engine: "xyce"` are refused before launch (exit 1). Batch and remote
+workers must support the option. Changing the selection invalidates
+`--resume` reuse. `klt sim-merge` keeps each corner's observations and
+`--regrade` records them for both attempts. Omitting the option adds nothing
+to the deck or report. `checks.terminal_voltage` still takes its own listing,
+now named `netlist.expanded.listing` instead of `terminal_voltage.listing`.
+
 ## Peak MOS terminal voltages against model ratings (`checks.terminal_voltage`)
 
 Issue [#12146](https://github.com/2AMLogic/klayout-tools/issues/12146).
@@ -17393,8 +17714,12 @@ expanded circuit listing:
 ```
 set filetype=ascii
 write terminal_voltage.raw all
-listing expand > terminal_voltage.listing
+listing expand > netlist.expanded.listing
 ```
+
+With `options.report_terminals`, the two features share a single
+`listing expand` taken before the analysis. The rawfile still uses the
+solver's samples before any `linearize`.
 
 The peaks are reduced from these inside the corner run. No `par()` expression or
 behavioral source is added, so ngspice's limit on probe expressions does not
@@ -23594,6 +23919,7 @@ corner-sweep rollup fields above are declared.
 | `engine_killed_by_signal` | string \| null | Additive (issue #2848): the signal name (e.g. `"SIGKILL"`) when the engine process was killed by a signal the harness did not send; such a corner also carries an `engine_killed` error diagnostic. `null` otherwise, including on a harness `timeout`. |
 | `memory_kill`    | object           | Additive/optional (issue #8357): present only when `engine_killed_by_signal` is `"SIGKILL"` and a basis applied. Every record includes `basis`, `workers` and `host_memory_bytes`. Either basis includes `mem_per_worker_mb` when the request declares `options.mem_per_worker_mb`. Only `kernel_oom_counter` includes `oom_kill_delta`, the observed increase in the host cgroup's `oom_kill` count. The `declared_footprint_exceeds_host` basis records a probable memory kill when `workers x mem_per_worker_mb` exceeds `host_memory_bytes`. `workers` is the pool width (`environment.max_workers`); `host_memory_bytes` is `MemAvailable` (fallback `MemTotal`) as read when the pool was bound, `null` when unreadable. Neither basis names a victim unit or an RSS. See "Memory-kill classification" under "Execution backends". |
 | `measurements[]` | array\<object\>  | `name`, `value` (number, or `null` when unextractable), `unit`, `status` (`"pass"`/`"fail"`/`"error"`, plus `"absent"` for an `optional` measurement with no value — issue #2925, `value`/`margin` `null`, info diagnostic `measurement_absent`; the entry stays `absent` under `on_absent: "inconclusive"` too, while the corner grades `inconclusive` — issue #11903 — and `"inconclusive"` when this value fell outside its declared plausibility bound — issue #2493), `margin` (`null` on that `"inconclusive"` path — `limits` never ran). An `options.fail_on_diagnostic` disqualification (issue #2492) leaves each measurement's own `status` alone — it applies to the whole corner — so a `pass` measurement inside an `inconclusive` corner is expected, and is exactly what the corner's marker diagnostic explains. Additive/optional (issue #2482, `analysis_steps[]` requests only): a step-scoped entry also carries `step` (its source step's name; its `name` is `<step>.<measurement>`), and any entry computed from other results carries `derived_from` (the `name`s of its inputs, in first-reference order). Absent for every scalar-`analysis` request. Additive/optional (issue #5731): a measurement expanded from a `{case}` template (`options.measurement_cases`) carries `case` (its scope string) on every result entry; absent for every request that declares neither the option nor a placeholder. Additive/optional (issue #2868): an entry declared with `crossings` carries `value` = the crossing count and a `crossings` object `{times, edges, truncated}` (see "Threshold-crossing time series" above); absent on every other entry and when no series was extracted. Additive/optional (issue #2947): an entry declared with `cycle_mean` carries `value` = the cycle-aligned mean and a `cycle_mean` object `{t_start, t_end, cycles_used}` (see "Cycle-aligned mean" above); absent on every other entry and when no mean was computed. Additive/optional (issue #3033): an entry declared with `energy` carries `value` = the net energy (J) and an `energy` object `{net, gross, recovered, charge, from, to}` (see "Source energy over a transient window" above); absent on every other entry and when nothing was extracted. |
+| `report_terminals` | array of objects | Present with `options.report_terminals`. One [flattened device terminal report](#flattened-device-terminals) per selected path. |
 | `steps`          | array\<object\>  | Additive/optional (issue #2482): present only on a corner of an `analysis_steps[]` request that was dispatched to the engine — one `{name, kind, status}` per declared step, in declaration order, `status` `"ok"` when that step's analysis produced its own plot and `"error"` otherwise (it failed, or the run was killed before reaching it). Absent for scalar-`analysis` requests and for corners that never started (`budget_exceeded`, `orphaned`, …). |
 | `diagnostics`    | array\<object\>  | `{ "severity": "error"\|"warning"\|"info", "code": "...", "message": "..." }` — see the classification table above. `"warning"` occurs for a recovered `singular_matrix`/`nonconvergence` (does not affect `status`) and for the two grading markers, `inconclusive` and `implausible_solution` (issues #2492/#2493) — neither marker *causes* the status by itself; each records which of the two reasons graded this corner `inconclusive`. `waveform_too_large` (issue #3211) and `noise_mechanism_incomplete` (issue #5553) are also always warnings. `dc_homotopy_recovery` records a completed DC stepping method at `"info"` severity. A few codes carry additional code-specific fields beside these three (additive, no `schema_version` bump): `timeout_budget_unreachable`'s `reached_s`/`fraction`, `timestep_too_small`'s `time_s`/`timestep_s`/`node` (issue #2918). Empty for a clean run. |
 | `artifacts`      | object           | `{"log": ..., "raw": ..., "waveform": ..., "deck": ...}`, each an absolute path or `null` (under `--portable-paths`, a path relative to the report's `outdir`, [#10968](https://github.com/2AMLogic/klayout-tools/issues/10968) — see `--portable-paths` above). All `null` unless `options.keep_artifacts` is true; `raw`/`waveform` additionally require `options.waveforms`. `deck` is the exact per-corner ngspice deck synthesized for this corner (`.lib`/`.temp`/`alter` lines included) -- the file ngspice actually consumed, not a hash of the unexpanded source netlist (see `environment.netlist_sha256` for that). Raw log text is **never** inlined into the JSON. Additive/optional (issue #5622): `raw_bytes` (integer, the rawfile's size in bytes) is present only when a rawfile was kept. Additive/optional (issue #1723): also carries `plots` (array of `{signal, path}`) when `--plot` was used and this corner's waveform rendered at least one signal. Additive/optional (issue #7866): `waveform_spectrum` (path to `waveform_spectrum.raw.json`, the per-frequency `Noise Spectral Density Curves` plot) on a `noise` corner whose rawfile was kept (`options.waveforms` + `options.keep_artifacts`); `null` when it was not produced, absent for every other corner -- see "Noise spectrum: `artifacts.waveform_spectrum`". |
@@ -23719,7 +24045,8 @@ the full reasoning):
 persistent artifacts -- `options.keep_artifacts`, `--resume` (the
 checkpoint), `--plot` (the plot directory, also owned), or the
 `remote`/`batch` backends that collect results locally -- owns `--outdir`
-(default `.klt/sim/` next to the request) for the whole run. A second
+(default `.klt/sim/` next to the request) for the whole run. A `--batch-set`
+owns its `set-manifest.json`, and each member its own directory. A second
 cooperating run on the same directory (any relative or symlink alias of it)
 -- or on an ancestor or descendant of it -- fails immediately with error
 code `outdir_locked`: exit `1`, empty stdout, the standard error envelope on

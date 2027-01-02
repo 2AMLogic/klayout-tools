@@ -16,11 +16,10 @@ from collections.abc import Collection, Container, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import sim_raw
+from . import sim_expanded_listing, sim_raw
 from ._spice_text import logical_lines
 from .sim_errors import SimError
 
-_LISTING_LINE_RE = re.compile(r"^\s*\d+\s*:\s*(\S.*)$")
 #: An OSDI (``n``) element reads as a MOS transistor when its model name or
 #: ``.model`` type says so; resistors and bipolars are ``n`` elements too.
 _OSDI_MOS_RE = re.compile(r"mos|fet|psp|bsim|ekv", re.IGNORECASE)
@@ -208,22 +207,6 @@ def read_waveforms(path: str, pairs: list[tuple[str, str]]) -> Waveforms:
 # --------------------------------------------------------------------------- #
 
 
-def _split_model_card(card: str) -> tuple[str, str] | None:
-    tokens = card.replace("(", " ").split()
-    if len(tokens) < 3 or tokens[0].lower() != ".model":
-        return None
-    return tokens[1].lower(), tokens[2].lower()
-
-
-def _element(card: str) -> tuple[str, list[str]]:
-    """An element card's instance path and its tokens before any
-    ``name=value`` one."""
-    name, *rest = card.lower().split()
-    positional = list(itertools.takewhile(lambda token: "=" not in token, rest))
-    # `m.x1.m1` is element `m1` of instance `x1`; a top-level `m1` has no prefix.
-    return (name[2:] if name[1:2] == "." else name), positional
-
-
 def _keeps_gnd(path: str, positional: list[str]) -> bool:
     """Whether a node of this element is still spelt ``gnd``: bare, or local
     to the instance holding the element."""
@@ -232,9 +215,9 @@ def _keeps_gnd(path: str, positional: list[str]) -> bool:
     return bool({"gnd", local} & set(positional[:4]))
 
 
-def _primitive(card: str, model_types: dict[str, str]) -> Primitive | None:
-    kind = card[0].lower()
-    path, positional = _element(card)
+def _primitive(
+    kind: str, path: str, positional: list[str], model_types: dict[str, str]
+) -> Primitive | None:
     if kind not in "mn" or not positional:
         return None
     # The model is the first token a `.model` card names; before it are nodes.
@@ -252,26 +235,24 @@ def _primitive(card: str, model_types: dict[str, str]) -> Primitive | None:
     return Primitive(path=path, model=model, is_mos=is_mos, card=terminals)
 
 
-def read_listing(path: str) -> Listing | None:
-    """The circuit ngspice simulated, or ``None`` when its expanded listing is
-    missing or empty."""
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            matches = (_LISTING_LINE_RE.match(line) for line in handle)
-            cards = [match.group(1) for match in matches if match]
-    except OSError:
+def read_listing(
+    path: str, expanded: sim_expanded_listing.Expanded | None = None
+) -> Listing | None:
+    """The circuit ngspice simulated, reusing the pre-solve listing when
+    requested, or ``None`` without a complete listing of elements."""
+    if expanded is None:
+        expanded = sim_expanded_listing.read(path, errors="replace")
+    if not expanded.elements:
         return None
-    if not cards:
-        return None
-    model_types = dict(filter(None, map(_split_model_card, cards)))
     listing = Listing([])
-    for card in cards:
-        if card.startswith((".", "*")):
-            continue
-        path, positional = _element(card)
+    for element in expanded.elements:
+        # `m.x1.m1` is element `m1` of instance `x1`; a top-level `m1` has no prefix.
+        name = element.name
+        path = name[2:] if name[1:2] == "." else name
+        positional = [token.lower() for token in element.positional]
         listing.links.append((path, tuple(positional[:2])))
         listing.literal_gnd = listing.literal_gnd or _keeps_gnd(path, positional)
-        primitive = _primitive(card, model_types)
+        primitive = _primitive(element.kind, path, positional, expanded.model_types)
         if primitive is not None:
             listing.primitives.append(primitive)
     return listing

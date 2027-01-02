@@ -99,6 +99,25 @@ def _parse_sdf_inventory_module(chunk: str) -> list[ParsedVerilogModule]:
         return parse_gate_level_verilog(" ;\n".join(structural))
 
 
+def _parse_gate_level_declaration(
+    declaration: str,
+    module: str,
+    parse_module: Callable[
+        [str], list[ParsedVerilogModule]
+    ] = _parse_sdf_inventory_module,
+) -> ParsedVerilogModule | None:
+    """``module``'s description from the source text of its declaration, or
+    ``None`` -- never an exception -- when ``parse_module`` cannot read it (a
+    hand-written RTL top, a construct outside verilog_netlist's narrow
+    grammar). It keeps the Verilog name: the parser's own is the SPICE-legal
+    one, ``top_0`` for ``top$0``."""
+    try:
+        modules = parse_module(declaration)
+    except Exception:
+        return None
+    return {**modules[0], "name": module} if modules else None
+
+
 def _find_gate_level_module(
     source_texts: list[str],
     hdl_toplevel: str,
@@ -141,19 +160,11 @@ def _find_gate_level_module(
         found = chunk_re.search(mask_verilog_comments_and_strings(text))
         if found is None:
             continue
-        try:
-            # The mask only locates the declaration: the parser reads the
-            # source, whose string operands may be part of an expression.
-            modules = parse_module(text[found.start() : found.end()])
-        except Exception:
-            # Not parseable as gate-level Verilog (a hand-written RTL top, a
-            # construct outside verilog_netlist's narrow grammar) -- no
-            # module description. Never fatal.
-            return None
-        for module in modules:
-            if module["name"] == hdl_toplevel:
-                return module
-        return None
+        # The mask only locates the declaration: the parser reads the
+        # source, whose string operands may be part of an expression.
+        return _parse_gate_level_declaration(
+            text[found.start() : found.end()], hdl_toplevel, parse_module
+        )
     return None
 
 

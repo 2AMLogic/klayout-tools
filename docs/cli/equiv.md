@@ -260,7 +260,12 @@ engine already made for `miter`/`sat`. Two stages:
    `sat -seq <induction_depth> -set-init-zero` search for a violating trace.
    After stage 1 blacklists an internal wire, stage 2 compares the gold and
    gate output ports directly. Otherwise it uses `-prove-asserts` on the
-   original pairing. `-set-init-zero` sets registers without explicit
+   original pairing. That can stop at a trace on which only an internal wire
+   differs, such as an unread bit one side ties off. Stage 2 then searches
+   once more, comparing only the output ports, within the same budget; the
+   script and log artifacts are those of the last search (issue #12649). A
+   run with an FSM encoding map keeps its first trace, which never decides
+   its verdict. `-set-init-zero` sets registers without explicit
    initial values to zero on both sides. Without it, an
    *unconstrained* free initial state diverges trivially regardless of
    whether the designs actually differ once reachable from reset (a known
@@ -309,9 +314,11 @@ a value neither the request nor the design gives it. A register the reset
 does not define is `0` in the search and `x` in the replay, so a
 divergence that depends on one is still not reproduced. The verdict rule
 is unchanged: a divergence is `counterexample` only when the replay
-reproduces it, and a search from the reset state that finds nothing is
-`inconclusive` (`unproven_by_induction`, naming the start). A map-based
-run's trace is still never `counterexample` (see "FSM encoding map"). A
+reproduces it. The three reset cycles are replayed and reported but do not
+count: the same output must differ after them in both the solver's trace
+and the replay (issue #12649). A search from the reset state that finds
+nothing is `inconclusive` (`unproven_by_induction`, naming the start). A
+map-based run's trace is still never `counterexample` (see "FSM encoding map"). A
 name that is not a one-bit `input` port of the flattened `gold` module is
 exit `1` naming `request.reset.input`, checked as soon as stage 1 has
 written that netlist (live or resumed). A transition-first proof checks
@@ -2023,7 +2030,7 @@ one, generalising it for a genuinely sequential trace:
 | `diverging_outputs` | array\<string\> | The union of every cycle's own `diverging_outputs` — every output that diverged on *any* captured cycle. |
 | `first_diverging_cycle` | integer \| null | The `time` of the earliest cycle with a nonempty `diverging_outputs`. |
 | `reset_cycles` | integer | **Issue #11563, present only under `request.reset`:** `3`, the leading `cycles` the request's reset added — the reset held at its active level while every clock input is driven `0`, `1`, `0` — so the search covers cycles `reset_cycles + 1` on, and the replay's first cycle (`x`, before the reset's first edge) is followed by the solver's own. |
-| `confirmed_by_simulation` | boolean \| null | Same meaning (and same `status`-downgrade-to-`"inconclusive"`-on-`false` behavior, issue #1349) as the combinational shape, but "confirmed" means the reported divergence reproduces on *some* replayed cycle, not necessarily the identical cycle index — see the `"yosys-sequential"` engine's own "Engine" section above for why (a real Verilog simulation's registers start at `x`, unlike the solver's own `-set-init-zero` assumption). |
+| `confirmed_by_simulation` | boolean \| null | Same meaning (and same `status`-downgrade-to-`"inconclusive"`-on-`false` behavior, issue #1349) as the combinational shape, but "confirmed" means the reported divergence reproduces on *some* replayed cycle, not necessarily the identical cycle index — see the `"yosys-sequential"` engine's own "Engine" section above for why (a real Verilog simulation's registers start at `x`, unlike the solver's own `-set-init-zero` assumption). Under `request.reset` the leading `reset_cycles` cycles do not count, in the trace or in the replay (issue #12649). |
 | `simulation.cycles` | array\<object\> | The independent `iverilog`/`vvp` run's own per-cycle `{time, gold_outputs, gate_outputs, diverging_outputs}` (raw `{name: bin_string}` values, not the richer `{bin, width, value}` shape). |
 | `simulation.diverging_outputs` | array\<string\> | The union of every simulated cycle's own divergence. |
 | `simulation_cross_check` | object \| null | **`sim_backend: "both"` only** (#2223). The same shape as the combinational cross-check block, with `cycles` in place of `gold_outputs`/`gate_outputs`, and each `output_mismatches` entry carrying an extra `cycle` field. The start-state cycles are exactly where the declared 2-state/4-state difference shows up — `explained_by: "two_state_backend"` — because Verilator starts registers at `0` where Icarus starts them at `x`. |

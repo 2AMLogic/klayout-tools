@@ -110,6 +110,9 @@ class _JobFleet(_FakeFleet):
             env={
                 "PATH": f"{bin_dir}:/usr/bin:/bin",
                 "HOME": str(self.root),
+                # The worker probe runs its stub engine from mktemp's directory.
+                # Keep it beside the fake klt even on hosts with a noexec /tmp.
+                "TMPDIR": str(self.root),
                 "EDA_OUTPUT_DIR": str(self.outputs),
                 "EDA_INPUT_DIR": str(inputs),
             },

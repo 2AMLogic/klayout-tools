@@ -43,6 +43,7 @@ from ..op_sanity import OpSanityError, run_op_sanity
 from ..output_lock import OutputLockError
 from ..sim import SimError, run_sim
 from ..sim_batch_matching import ReuseUsageError
+from ..sim_batch_unconfirmed import announce_unconfirmed
 from ..sim_errors import keeping_request_strings
 from ..sim_set import DEFAULT_MAX_IN_FLIGHT, print_set_text, run_sim_set
 from . import _sim_portable, sim_slice_args
@@ -222,6 +223,7 @@ def _run_sweep(args: argparse.Namespace, ownership: ExitStack) -> int:
         )
         printer = partial(renderer, outdir=_list_outdir(args, report["mode"]))
     emit_success(report, args.format, printer)
+    announce_unconfirmed(report, args.request)  # after the report (#12626)
     return _exit_code_for(report, deck_mode)
 
 
@@ -329,7 +331,7 @@ def _run_batch_set(args: argparse.Namespace) -> int:
             collect_partial=bool(getattr(args, "collect_partial", False)),
             adopt_legacy_fingerprint=getattr(args, "adopt_legacy", False),
         )
-    except SimError as exc:
+    except (SimError, OutputLockError) as exc:
         return emit_sim_error(exc, args.format, requests=args.batch_set)
 
     if (write_failure := _write_report_out(report, args)) is not None:

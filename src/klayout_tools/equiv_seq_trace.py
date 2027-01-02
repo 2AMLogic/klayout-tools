@@ -407,6 +407,8 @@ def _confirm_sequential_counterexample(
     bookkeeping" bar :func:`confirm_counterexample` already applies to the
     combinational engine's single-vector case, generalised for the
     additional timing degree of freedom a multi-cycle trace introduces.
+    Under ``request.reset`` the leading ``reset_cycles`` cycles are replayed
+    but never confirm: the search does not prove them (issue #12649).
     """
     if not ports:
         diagnostics.append(
