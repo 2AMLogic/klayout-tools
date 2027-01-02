@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -102,6 +103,24 @@ def test_real_ngspice_replay_per_corner_and_search(tmp_path, monkeypatch):
                 assert probe["predicate"] is (
                     result if measurement is trip else not result
                 )
+
+
+def test_matching_init_output_is_not_a_probe(tmp_path):
+    options = {
+        "keep_artifacts": True,
+        "ngspice_init": ["echo klt_s0_probe 42 0.875 1"],
+    }
+    request = _request(tmp_path, [_TRIP], body=_BODY, options=options)
+
+    report = sim.run_sim(str(request), artifacts_dir=str(tmp_path / "out"))
+
+    (corner,) = report["corners"]
+    assert corner["status"] == "pass", corner["diagnostics"]
+    log = Path(corner["artifacts"]["log"]).read_text()
+    assert log.index("klt_s0_probe 42 0.875 1") < log.index("klt_s0_begin")
+    (trip,) = corner["measurements"]
+    assert trip["value"] == 0.3125
+    _replay(trip["search"])
 
 
 @pytest.mark.parametrize(

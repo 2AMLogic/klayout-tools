@@ -88,18 +88,24 @@ def parse_state(log_text: str) -> dict[int, dict[str, float]]:
     return states
 
 
-def search_logs(log_text: str) -> tuple[dict[int, str], dict[int, dict[str, float]]]:
-    """Scope final records and unnamed 'alterparam skipped' errors to their
-    search. Older logs without begin markers can still have complete prints."""
+def search_logs(
+    log_text: str,
+) -> tuple[dict[int, str], dict[int, dict[str, float]], dict[int, list[Probe]]]:
+    """Each search's own section of the log, with the final state and the probes
+    read from that section only. A matching line in the preamble or under another
+    search is not this search's record. Older logs without begin markers have no
+    sections, so their records are read from the whole log."""
     parts = _BEGIN_RE.split(log_text)
     logs = {int(parts[i]): parts[i + 1] for i in range(1, len(parts), 2)}
     if not logs:
-        return {}, parse_state(log_text)
-    states = {}
+        return {}, parse_state(log_text), parse_probes(log_text)
+    states, probes = {}, {}
     for k, section in logs.items():
         if (state := parse_state(section).get(k)) is not None:
             states[k] = state
-    return logs, states
+        if (observed := parse_probes(section).get(k)) is not None:
+            probes[k] = observed
+    return logs, states, probes
 
 
 def killed_clause(measurements_spec: list[dict[str, Any]], log_text: str) -> str:
@@ -115,7 +121,7 @@ def killed_clause(measurements_spec: list[dict[str, Any]], log_text: str) -> str
     ]
     if not names:
         return ""
-    logs, states = search_logs(log_text)
+    logs, states, probes = search_logs(log_text)
     printed = [k for k in range(len(names)) if k in states]
     if len(printed) == len(names):
         return (
@@ -123,7 +129,7 @@ def killed_clause(measurements_spec: list[dict[str, Any]], log_text: str) -> str
             f"({_quoted(names, printed)}), so the signal came after the searches; "
             "earlier memory corruption is not ruled out"
         )
-    begun = logs.keys() | parse_probes(log_text).keys()
+    begun = logs.keys() | probes.keys()
     reached = [k for k in range(len(names)) if k in begun or k in printed]
     if not reached:
         return (

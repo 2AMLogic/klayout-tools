@@ -106,6 +106,55 @@ def test_final_print_must_belong_to_the_search_that_started():
     assert outcomes[0].code == outcomes[1].code == "search_no_result"
 
 
+STRAY = "klt_s0_probe 42 0.875 1\n"
+
+
+@pytest.mark.parametrize(
+    "log",
+    [
+        STRAY + "klt_s0_begin\nklt_s0_probe 0 0 0\n" + _state(0) + "klt_s1_begin\n",
+        "klt_s0_begin\nklt_s0_probe 0 0 0\n" + _state(0) + "klt_s1_begin\n" + STRAY,
+    ],
+    ids=["before-begin-marker", "under-another-search"],
+)
+def test_probe_must_belong_to_the_search_that_started(log):
+    log += "klt_s1_probe 0 0 1\n" + _state(1)
+
+    first, second = sim_search.extract_corner_searches(TWO, log).values()
+
+    assert first.value is not None and second.value is not None
+    assert first.probes == [{"round": 0, "input": 0, "predicate": False}]
+    assert second.probes == [{"round": 0, "input": 0, "predicate": True}]
+
+
+@pytest.mark.parametrize(
+    "log",
+    [
+        "klt_s1_probe 42 0.875 1\nklt_s0_begin\n",
+        "klt_s0_begin\nklt_s1_probe 42 0.875 1\n",
+    ],
+    ids=["before-begin-marker", "under-another-search"],
+)
+def test_clause_ignores_a_probe_outside_its_own_search(log):
+    clause = sim_search_progress.killed_clause(TWO, log)
+
+    assert clause.startswith(UNFINISHED)
+    assert "search 'first' started" in clause
+
+
+def test_log_without_begin_markers_is_read_whole():
+    log = "klt_s0_probe 0 0 0\n" + _state(0) + "klt_s1_probe 0 0 1\n"
+
+    first, second = sim_search.extract_corner_searches(TWO, log).values()
+
+    assert first.value is not None
+    assert first.probes == [{"round": 0, "input": 0, "predicate": False}]
+    assert second.code == "search_no_result"
+    assert second.probes == [{"round": 0, "input": 0, "predicate": True}]
+    clause = sim_search_progress.killed_clause(TWO, log)
+    assert "search 'second' started" in clause
+
+
 @pytest.mark.parametrize("value", ["3e+", "inf", "nan"])
 def test_invalid_final_value_is_not_a_completed_search(value):
     state = _state(0).replace("klt_s0_", "const.klt_s0_")

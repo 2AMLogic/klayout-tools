@@ -484,8 +484,7 @@ def extract_corner_searches(
     declared = [(i, s) for i, s in enumerate(measurements_spec) if is_search(s)]
     if not declared:
         return {}
-    logs, states = progress.search_logs(log_text)
-    probes = progress.parse_probes(log_text)
+    logs, states, probes = progress.search_logs(log_text)
     outcomes = {}
     for k, (position, spec) in enumerate(declared):
         error = sim_search_param.rejection(spec, logs.get(k, "") if logs else log_text)
