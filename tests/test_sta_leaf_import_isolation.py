@@ -30,6 +30,7 @@ CASES = {
         "load_power_activity",
         [{"file": {"path": "/dev/null/x.vcd", "scope": "tb"}}, ".", "clk"],
     ),
+    "_sta_activity_fst": None,
     "_sta_activity_saif": None,
     "_sta_activity_vcd": None,
     "_sta_artifact_inputs": ("resolve_geometry", ["def", False, "."]),

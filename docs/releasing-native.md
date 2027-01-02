@@ -41,8 +41,10 @@ change to `native/wave/Cargo.lock` (a Dependabot bump included), run
 
 Publish each required native wheel **before** the klayout-tools release that
 requires it. The `yield` extra pins `klt-yield-native>=0.2.0,<0.3`, and the
-`wave` extra pins `klt-wave-native>=0.1.0,<0.2`. The 0.1.0 `yield` wheel can
-report a pass while skipping count entries or per-corner sigma limits.
+`wave` extra pins `klt-wave-native>=0.1.1,<0.2`. The 0.1.0 `yield` wheel can
+report a pass while skipping count entries or per-corner sigma limits. The
+0.1.0 `wave` wheel has no `klt-wave vcd` mode, which `klt sta` needs to read
+an FST activity file (issue #12585).
 
 1. Bump `version` in `native/<crate>/pyproject.toml` and `Cargo.toml` when
    the crate changes. Keep the yield extra and the runtime version check in

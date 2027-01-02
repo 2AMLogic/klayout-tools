@@ -1,0 +1,177 @@
+$date
+	Fri Jan  1 23:05:20 2027
+$end
+$version
+	Icarus Verilog
+$end
+$timescale
+	1ps
+$end
+$scope module tb $end
+$var wire 1 ! y $end
+$var wire 2 " q [1:0] $end
+$var reg 1 # clk $end
+$var reg 2 $ d [1:0] $end
+$var reg 1 % rst $end
+$scope module dut $end
+$var wire 1 # clk $end
+$var wire 2 & d [1:0] $end
+$var wire 1 % rst $end
+$var wire 1 ' \u/n1 $end
+$var wire 1 ( w $end
+$var wire 1 ! y $end
+$var reg 1 ) late $end
+$var reg 2 * q [1:0] $end
+$scope module u1 $end
+$var wire 1 ( a $end
+$var wire 1 + b $end
+$var wire 1 ! y $end
+$upscope $end
+$upscope $end
+$scope module idle $end
+$upscope $end
+$upscope $end
+$enddefinitions $end
+$comment Show the parameter values. $end
+$dumpall
+$end
+#0
+$dumpvars
+x+
+bx *
+x)
+0(
+0'
+b0 &
+1%
+b0 $
+0#
+bx "
+0!
+$end
+#5000
+0+
+0)
+b0 "
+b0 *
+1#
+#10000
+0#
+#12000
+0%
+#15000
+1#
+#20000
+0#
+#22000
+1(
+1'
+b1 $
+b1 &
+#25000
+1!
+1+
+b1 "
+b1 *
+1#
+#30000
+0#
+#32000
+b10 $
+b10 &
+#35000
+0!
+0+
+1)
+b10 "
+b10 *
+1#
+#40000
+0#
+#42000
+x(
+x'
+bx1 $
+bx1 &
+#45000
+x!
+1+
+x)
+bx1 "
+bx1 *
+1#
+#50000
+0#
+#52000
+0!
+0(
+0'
+b11 $
+b11 &
+#55000
+$dumpoff
+x+
+bx *
+x)
+x(
+x'
+bx &
+x%
+bx $
+x#
+bx "
+x!
+$end
+1#
+#89000
+$dumpon
+0+
+b0 *
+0)
+0(
+0'
+b0 &
+0%
+b0 $
+1#
+b0 "
+0!
+$end
+#90000
+0#
+#95000
+1#
+#99000
+1(
+1'
+b1 $
+b1 &
+#100000
+0#
+#105000
+1!
+1+
+b1 "
+b1 *
+1#
+#110000
+0#
+#115000
+1#
+#119000
+b10 $
+b10 &
+#120000
+0#
+#125000
+0!
+0+
+1)
+b10 "
+b10 *
+1#
+#130000
+0#
+#135000
+1#
+#136000

@@ -1,0 +1,27 @@
+$date
+	Sat Jan  2 03:39:25 2027
+$end
+$version
+	Icarus Verilog
+$end
+$timescale
+	1ns
+$end
+$scope module tb $end
+$var reg 1 ! d $end
+$upscope $end
+$enddefinitions $end
+$comment Show the parameter values. $end
+$dumpall
+$end
+#0
+$dumpvars
+0!
+$end
+#5
+1!
+#8
+0!
+#10
+1!
+#20

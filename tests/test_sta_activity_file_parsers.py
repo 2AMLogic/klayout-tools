@@ -1,7 +1,7 @@
 """The VCD and SAIF readers behind ``klt sta``'s
 ``constraints.power_activity_file`` (issue #12032): per-bit toggle rate and
 duty below one DUT scope, signal naming, the clock period, and the files they
-reject."""
+reject. FST input is tested in ``test_sta_activity_fst.py``."""
 
 from __future__ import annotations
 
@@ -197,8 +197,8 @@ def test_vcd_skips_non_logic_variables_comments_and_outside_scopes(tmp_path):
         (_BASIC + "q#\n", "unexpected 'q#' among value changes"),
         (_vcd("$var wire 1 ! a $end\n", "#0\n1!\n"), "no simulated time"),
         (_vcd("$var wire 1 ! a $end\n", "#0\nx!\n#5\n"), "ever has a 0 or 1 value"),
-        ("hello\n", "neither a VCD nor a SAIF"),
-        ("\n\n", "neither a VCD nor a SAIF"),
+        ("hello\n", "not a VCD, SAIF or FST file"),
+        ("\n\n", "not a VCD, SAIF or FST file"),
     ],
 )
 def test_vcd_rejects(tmp_path, text, match):
@@ -218,7 +218,7 @@ def test_missing_scope_lists_the_file_s_scopes(tmp_path):
 def test_binary_file_is_rejected(tmp_path):
     path = tmp_path / "activity.fst"
     path.write_bytes(b"\xff\xfe\x00\x01binary")
-    with pytest.raises(ActivityFileError, match="not a text VCD or SAIF"):
+    with pytest.raises(ActivityFileError, match="not a VCD or SAIF text file, nor"):
         read_activity_file(str(path), "tb", "clk")
 
 

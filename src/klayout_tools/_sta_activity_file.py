@@ -1,15 +1,15 @@
 """``klt sta``'s ``constraints.power_activity_file`` (issue #12032): switching
-activity from a gate-level simulation's VCD or SAIF file.
+activity from a gate-level simulation's VCD, SAIF or FST file.
 
 ``klt sta`` validates and emits all its activity fields through this module,
 which hands the pair and the per-pin list on to the shared
 :mod:`._power_activity` (``klt place-and-route`` uses that one directly).
 
 The file is read here, on the host (:mod:`._sta_activity_vcd`,
-:mod:`._sta_activity_saif`), so the engine -- which may run in a container --
-never opens it. The session script carries one rate per recorded signal and
-finds each design net's driver pin, which is where ``set_power_activity``
-takes a value.
+:mod:`._sta_activity_saif`, :mod:`._sta_activity_fst`), so the engine -- which
+may run in a container -- never opens it. The session script carries one rate
+per recorded signal and finds each design net's driver pin, which is where
+``set_power_activity`` takes a value.
 
 Rates are per clock cycle of the file, evaluated at the session's clock
 period: when the file's ``clock_port`` ran at another period, every rate is
@@ -23,6 +23,8 @@ import io
 import itertools
 import os
 import re
+import shutil
+import tempfile
 from dataclasses import dataclass
 from typing import Any
 
@@ -37,6 +39,7 @@ from ._sta_activity_common import (
     canonical_name,
     scope_parts,
 )
+from ._sta_activity_fst import SNIFF_BYTES, is_fst, read_fst
 from ._sta_activity_saif import read_saif
 from ._sta_activity_vcd import read_vcd
 from ._tcl import tcl_literal
@@ -140,40 +143,72 @@ class _DigestingReader(io.RawIOBase):
 
 
 def read_activity_file(path: str, scope: str, clock: str) -> tuple[FileActivity, str]:
-    """Read ``path`` as VCD or SAIF, told apart by its first character, and
+    """Read ``path`` as VCD, SAIF or FST, told apart by its first bytes, and
     return it with the ``sha256:`` digest of the bytes parsed.
 
-    Raises :class:`ActivityFileError` (or ``OSError``) when it is neither, is
-    malformed, lacks ``scope``, holds no known signal value under it or gives
-    one name to signals with different activity.
+    Raises :class:`ActivityFileError` (or ``OSError``) when it is none of
+    them, is malformed, lacks ``scope``, holds no known signal value under it
+    or gives one name to signals with different activity.
     """
     parts = scope_parts(scope)
     name = canonical_name(clock)
     try:
         with open(path, "rb", buffering=0) as raw:
+            # Taken before peek(), which reads the first buffer, possibly the
+            # whole FST. An FST rewritten between two reads is a mix of both.
+            version = _file_version(raw)
             reader = _DigestingReader(raw)
-            with io.TextIOWrapper(
-                io.BufferedReader(reader), encoding="utf-8"
-            ) as handle:
-                line = ""
-                for line in handle:
-                    if line.strip():
-                        break
-                first = line.strip()[:1]
-                if first == "$":
-                    lines = itertools.chain([line], handle)
-                    activity = read_vcd(lines, parts, name)
-                elif first in ("(", "/"):
-                    activity = read_saif(line + handle.read(), parts, name)
-                else:
-                    raise ActivityFileError("neither a VCD nor a SAIF file")
+            buffered = io.BufferedReader(reader)
+            if is_fst(buffered.peek(SNIFF_BYTES)):
+                activity = _read_fst(buffered, parts, name)
+                if _file_version(raw) != version:
+                    raise ActivityFileError("the file changed while it was being read")
+            else:
+                activity = _read_text(buffered, parts, name)
     except UnicodeDecodeError:
-        raise ActivityFileError("not a text VCD or SAIF file") from None
+        raise ActivityFileError(
+            "not a VCD or SAIF text file, nor an FST file"
+        ) from None
     if not activity.signals:
         raise ActivityFileError(
             f"no signal under scope '{'/'.join(parts)}' ever has a 0 or 1 value"
         )
     return activity, "sha256:" + reader.sha256.hexdigest()
+
+
+def _read_text(
+    buffered: io.BufferedReader[_DigestingReader], scope: tuple[str, ...], clock: str
+) -> FileActivity:
+    """A VCD or a SAIF, told apart by the first character."""
+    with io.TextIOWrapper(buffered, encoding="utf-8") as handle:
+        line = ""
+        for line in handle:
+            if line.strip():
+                break
+        first = line.strip()[:1]
+        if first == "$":
+            return read_vcd(itertools.chain([line], handle), scope, clock)
+        if first in ("(", "/"):
+            return read_saif(line + handle.read(), scope, clock)
+    raise ActivityFileError("not a VCD, SAIF or FST file")
+
+
+def _file_version(raw: io.FileIO) -> tuple[int, int]:
+    status = os.fstat(raw.fileno())
+    return status.st_size, status.st_mtime_ns
+
+
+def _read_fst(
+    buffered: io.BufferedReader[_DigestingReader], scope: tuple[str, ...], clock: str
+) -> FileActivity:
+    """An FST is parsed by ``klt-wave``, which seeks in it, so it cannot be
+    piped there. ``klt-wave`` gets an unnamed private copy of the bytes
+    digested: a second read of the file could find others, and neither its
+    size nor its mtime would have to show it (``cp -p``)."""
+    with tempfile.TemporaryFile() as copy:
+        shutil.copyfileobj(buffered, copy, 1 << 20)
+        copy.seek(0)
+        return read_fst(copy, scope, clock)
 
 
 def load_power_activity(

@@ -133,7 +133,7 @@ def test_load_leaves_other_activity_values_alone():
     ("content", "match"),
     [
         (None, "file not found: 'sim.vcd'"),
-        ("garbage\n", "'sim.vcd': neither a VCD nor a SAIF file"),
+        ("garbage\n", "'sim.vcd': not a VCD, SAIF or FST file"),
         ("$timescale 1ns $end\n", "'sim.vcd': no '\\$enddefinitions'"),
         (
             _vcd({"n1": 1}) + "b0\n#17000\n",

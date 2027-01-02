@@ -89,6 +89,11 @@ mirroring `klt techmap`'s `klayout_tools.techmap._binary_path()`
 degrade-cleanly convention
 (`docs/design/waveform-query-contract-spike.md` section 14).
 
+`klt sta` uses the same binary, found the same way, to read an FST
+switching-activity file (issue #12585; see
+[`klt sta`: FST files](sta.md#fst-files-issue-12585)). That needs
+`klt-wave-native` 0.1.1 or later, which the `wave` extra requires.
+
 ## `klt wave build`
 
 Index a VCD or FST trace into a compact FST store — built once, queried

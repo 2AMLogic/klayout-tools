@@ -1,5 +1,5 @@
 """What the VCD and SAIF readers behind ``klt sta``'s activity file share
-(issue #12032).
+(issue #12032). An FST (issue #12585) is read as the VCD it converts to.
 
 Both reduce a file to per-bit switching statistics for the signals at or below
 one DUT scope. Signal names are relative to that scope, joined with ``/``
@@ -32,7 +32,7 @@ class ActivityFileError(ValueError):
 class FileActivity:
     """What one activity file says about the signals under the DUT scope."""
 
-    format: str  # "vcd" or "saif"
+    format: str  # "vcd", "saif" or "fst"
     duration_ns: float
     #: canonical relative name -> (toggles per ns, fraction of time at 1).
     #: A signal that never took a known 0/1 value is absent.
@@ -44,7 +44,8 @@ class FileActivity:
     def clock_matches(self, period_ns: float) -> bool | None:
         """Whether the file's clock ran at ``period_ns``; ``None`` if unknown.
 
-        A VCD has the edge times, so its period is compared directly (0.1 %).
+        A VCD or FST has the edge times, so its period is compared directly
+        (0.1 %).
         A SAIF has only a toggle count over a duration, which one truncated
         edge at the window boundary moves by one.
         """

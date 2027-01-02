@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "klt-wave-native"
-version = "0.1.0"
+version = "0.1.1"
 description = "Prebuilt `klt-wave` executable backing `klt wave build` / `klt wave query` (2AMLogic/klayout-tools): indexes a VCD/FST waveform trace into a queryable store and answers value/find/count/sample/stuck/diff/wave questions against it. Install via `pip install 'klayout-tools[wave]'`."
 readme = "README.md"
 requires-python = ">=3.11"
