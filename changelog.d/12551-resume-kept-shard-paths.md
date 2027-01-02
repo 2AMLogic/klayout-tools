@@ -5,3 +5,6 @@
   downloads of verified files, including waveforms from completed corners of
   timed-out jobs, and rechecks those files after the transfer. Unsharded jobs
   still install directly under `<outdir>`.
+  A reported file that a batch collection neither downloads nor verifies in
+  place now has a `null` path and an `artifact_not_retained` warning. Before,
+  the report named whatever file was at that path locally.

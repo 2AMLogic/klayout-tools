@@ -39,13 +39,14 @@ from pathlib import Path
 from typing import Any
 
 from . import sim_values_artifact
+from .sim_artifact_paths import reported_paths
 from .sim_batch_contract import (
     BATCH_ARTIFACTS_DIRNAME,
     BATCH_NETLIST_FILENAME,
     BATCH_REPORT_FILENAME,
     BatchError,
 )
-from .sim_batch_hints import engine_log_not_retained
+from .sim_batch_hints import artifact_not_retained, engine_log_not_retained
 from .sim_remote import _rewrite_remote_artifact_paths
 
 #: Top-level entries of a collected ``artifacts/`` tree that stay behind.
@@ -283,6 +284,34 @@ def note_unretained_logs(
     return noted
 
 
+def withhold_uncollected_paths(
+    corners: list[dict[str, Any]],
+    installed_here: Callable[[str], bool],
+    *,
+    job_id: str | None = None,
+) -> None:
+    """Clear each reported path whose file this collection neither copied nor
+    verified, and say so on the corner (#12551).
+
+    Localizing such a path would only change its prefix, and the file at the
+    local destination can be anything: an edit the user made, or another run's
+    output. That file stays as it is; the report does not call it the job's.
+    The engine log keeps its path and has its own note
+    (:func:`note_unretained_logs`).
+    """
+    for corner in corners:
+        withheld = []
+        for name, entry, key in reported_paths(corner):
+            if name != "artifacts.log" and not installed_here(entry[key]):
+                entry[key] = None
+                withheld.append(name)
+        if withheld:
+            diagnostics = corner.get("diagnostics")
+            if not isinstance(diagnostics, list):
+                diagnostics = corner["diagnostics"] = []
+            diagnostics.append(artifact_not_retained(job_id, withheld))
+
+
 def install_batch_artifacts(
     corners: list[dict[str, Any]],
     *,
@@ -322,6 +351,7 @@ def install_batch_artifacts(
     if artifacts_dir is None:
         return
     note_unretained_logs(corners, installed, remote_root=root, job_id=job_id)
+    withhold_uncollected_paths(corners, installed_here, job_id=job_id)
     if root is not None:
         if client_netlist is not None:
             rewrite_job_input_includes(

@@ -8824,6 +8824,11 @@ that file included. If a replacement is missing or another excluded file
 changes during the retry, collection fails before klt saves the shard's
 results. Reused engine logs still supply abort causes for errored corners.
 
+If a file the job reported is no longer in the job's outputs, klt does not
+report a local file at the same path as the job's, because it has nothing to
+check it against. The path becomes `null` and the corner carries an
+`artifact_not_retained` warning. The local file is left unchanged.
+
 This also applies to completed corners recovered from a timed-out shard.
 Each corner still needs a valid completion record, and every file it names
 must match the recorded SHA-256, including files reused in place.
@@ -8864,6 +8869,16 @@ the submitting host ([#7905](https://github.com/2AMLogic/klayout-tools/issues/79
   started an engine (`budget_exceeded`, `lost_shard`, ...) does not get one.
   The tail of the engine log for a *failed job* is still surfaced in the job's
   `batch_job_failed` message as before.
+
+- **Any other missing file is stated too**
+  ([#12551](https://github.com/2AMLogic/klayout-tools/issues/12551)). A deck,
+  waveform or other reported file that this collection neither downloaded nor
+  verified in place is reported as `null`, in `artifacts.*` and in
+  `passes[].raw`. The corner carries one `warning` diagnostic,
+  `artifact_not_retained`, whose `fields` lists the cleared paths. Its
+  measurements and `status` do not change. A missing log keeps its path and
+  the `engine_log_not_retained` note above. A missing `values.json` is
+  cleared without a diagnostic (see "Values artifact").
 
 - **The worker's own `report.json` is not installed**
   ([#11407](https://github.com/2AMLogic/klayout-tools/issues/11407)). The job
@@ -21746,6 +21761,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `measurement_unevaluated` | **Emitted, never selectable.** A fourth route to `status: "inconclusive"` ([#11903](https://github.com/2AMLogic/klayout-tools/issues/11903)): an `optional` measurement that declared `on_absent: "inconclusive"` produced no value at this corner, so its `limits` were never evaluated; the message names the measurement(s). The entry itself stays `status: "absent"` with its `info` `measurement_absent` diagnostic, and no other measurement on the corner is distrusted. `severity: "warning"`, never `"error"`. See "Absence that must not read as a pass". |
 | `values_artifact_failed` | **Emitted, never selectable.** With `options.keep_artifacts`, the corner's `values.json` could not be written, so `artifacts.values` is `null` ([#11324](https://github.com/2AMLogic/klayout-tools/issues/11324)). The message carries the operating system error. `severity: "warning"`; measurements and `status` are unaffected. See "Values artifact" above. |
 | `engine_log_not_retained` | **Emitted, never selectable.** With `--backend batch` and `options.keep_artifacts`, the corner reported no log or its reported log was absent from this job's collected files ([#7905](https://github.com/2AMLogic/klayout-tools/issues/7905)). Added by the client after collection, so it never reaches `options.fail_on_diagnostic` matching. `severity: "info"`, never regrades the corner; additive `job_id` names the job (one per shard) whose `outputs/` prefix to inspect. Not emitted for a unit that never started an engine. See "Getting the per-corner deck and ngspice log through klt". |
+| `artifact_not_retained` | **Emitted, never selectable.** With `--backend batch` and `options.keep_artifacts`, a file the corner reported (deck, waveform or another `artifacts.*` path, or a `passes[].raw`) was neither downloaded by this collection nor verified in the output directory ([#12551](https://github.com/2AMLogic/klayout-tools/issues/12551)). Each such path is set to `null` and named in the additive `fields` array, e.g. `["artifacts.raw"]`. A local file at that path is left unchanged. Added by the client after collection. `severity: "warning"`, never regrades the corner; additive `job_id` names the job. The engine log has its own code, `engine_log_not_retained`. |
 
 **The `measurement` code's lookup is case-insensitive** (issue #2546): a
 `.meas`/`.measure` card's own name is folded to lower-case by both engines

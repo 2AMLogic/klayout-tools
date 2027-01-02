@@ -17,6 +17,21 @@ def report_entries(values: Any) -> Iterator[dict[str, Any]]:
         yield from (value for value in values if isinstance(value, dict))
 
 
+def reported_paths(
+    corner: dict[str, Any],
+) -> Iterator[tuple[str, dict[str, Any], str]]:
+    """``(field name, object, key)`` of each path a corner reports in
+    ``artifacts.*`` and ``passes[].raw``. Metadata such as ``raw_bytes`` and
+    null or empty paths are left out."""
+    artifacts = corner.get("artifacts") or {}
+    slots = [(f"artifacts.{key}", artifacts, key) for key in artifacts]
+    for index, entry in enumerate(report_entries(corner.get("passes"))):
+        slots.append((f"passes[{index}].raw", entry, "raw"))
+    for name, entry, key in slots:
+        if isinstance(value := entry.get(key), str) and value:
+            yield name, entry, key
+
+
 def _rewrite_keys(
     entry: dict[str, Any], keys: Iterable[str], rewrite: Callable[[str], str | None]
 ) -> None:
