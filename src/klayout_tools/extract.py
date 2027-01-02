@@ -142,6 +142,7 @@ from typing import TYPE_CHECKING, Any
 
 # Imported as modules, never by name: extract_runset (issue #5481) defers
 # its imports of this module's own helpers to call time.
+from . import def_pin_declarations as _def_pins
 from . import extract_dead_metal as _dead_metal
 from . import extract_label_scope, extract_rerun_replay, extract_runset
 from . import extract_resistor_bends as _bends
@@ -928,10 +929,10 @@ def run_extract(
     set is always empty against such a layout (see its own paragraph
     above), so it cannot help here (issue #1385's own documented gap).
     ``def_pins`` is the design's genuine top-level port *net* names, parsed
-    directly off a routed DEF's own ``PINS`` section
-    (``place_and_route.def_pin_names``, the CLI's ``--def-pins <path>``) --
-    the same data source ``declared_pins`` needs a caller to have separately
-    derived and passed by hand.
+    off a routed DEF's own ``PINS`` section (``place_and_route.def_pin_names``,
+    the CLI's ``--def-pins <path>``); a record named differently from its net
+    also matches by that name (issue #12590,
+    :mod:`~klayout_tools.def_pin_declarations`).
 
     A caller cannot reuse ``declared_pins``'s plain exact-string match for
     this: KLayout's flat extraction joins every distinct text label found on
@@ -4114,11 +4115,13 @@ def _def_pin_promotion_report(
     docstring for why only *measured* invisible geometry earns one, and why
     an ordinary unmatched-name miss earns none.
 
-    Returns ``({"declared", "promoted", "unmatched", "findings"}, prose)``.
+    Returns ``({"declared", "promoted", "unmatched", "findings"}, prose)``;
+    a record name that differs adds ``pin_names`` and is probed too (#12590).
     """
+    labels = _def_pins.spellings(def_pins, unmatched)
     unpromoted_geometry = (
         _unpromoted_def_pin_geometry(
-            l2n, layout, top_cell, deck, poly, nwell, tap, metals, frozenset(unmatched)
+            l2n, layout, top_cell, deck, poly, nwell, tap, metals, labels
         )
         if unmatched
         else []
@@ -4168,6 +4171,7 @@ def _def_pin_promotion_report(
             "promoted": len(matched),
             "unmatched": list(unmatched),
             "findings": findings,
+            **_def_pins.pin_names_field(def_pins),
         },
         prose,
     )
@@ -6520,14 +6524,10 @@ def _extract_netlist(
                 if pin_net is not None and pin_net.name:
                     promoted_names.add(pin_net.name)
 
-        matched_def_pins: set[str] = set()
-        non_matching_def_pins: set[str] = set()
-        for name in promoted_names:
-            hit = set(name.split(",")) & def_pins
-            if hit:
-                matched_def_pins |= hit
-            else:
-                non_matching_def_pins.add(name)
+        # A record `- out + NET u.out` is one port with two spellings (#12590).
+        matched_def_pins, non_matching_def_pins = _def_pins.match_promoted(
+            def_pins, promoted_names
+        )
 
         demoted_by_def_pins = _reconcile_top_pins(
             netlist, top_cell.name, non_matching_def_pins, demote=True
@@ -6542,7 +6542,7 @@ def _extract_netlist(
 
         unmatched_def_pins = sorted(def_pins - matched_def_pins)
         if unmatched_def_pins:
-            joined = ", ".join(unmatched_def_pins)
+            joined = _def_pins.describe(def_pins, unmatched_def_pins)
             count = len(unmatched_def_pins)
             plural = "s" if count != 1 else ""
             warnings.append(
