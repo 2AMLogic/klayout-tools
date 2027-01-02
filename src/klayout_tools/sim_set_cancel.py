@@ -33,7 +33,13 @@ from ._batch_common import is_job_id
 from ._broken_pipe import print_diagnostic
 from .output_lock import hold_output_dir
 from .sim_batch_cancel import resolve_cancel_config
-from .sim_batch_cancel_checks import CANCEL_FIELD, RECORD_KEYS, _valid_record, settled
+from .sim_batch_cancel_checks import (
+    CANCEL_FIELD,
+    RECORD_KEYS,
+    _valid_record,
+    read_set_json,
+    settled,
+)
 from .sim_errors import SimError
 from .sim_set_cancel_fleet import check_fleet
 from .sim_set_runtime import MANIFEST_SCHEMA_VERSION
@@ -114,10 +120,9 @@ def _refusal(path: str, reason: str, code: str) -> SimError:
 def _read(path: str) -> dict[str, Any]:
     """The manifest at ``path``, or :class:`ValueError` if it cannot be acted on."""
     try:
-        with open(path, encoding="utf-8") as handle:
-            document = json.load(handle)
+        document = read_set_json(path)
         _check_shape(document)
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
         raise ValueError(
             f"is missing, unreadable, unsupported or inconsistent ({exc})"
         ) from exc
@@ -145,31 +150,31 @@ def _check_member(position: int, member: dict[str, Any]) -> None:
         raise ValueError(f"member {index} names no request")
     if not isinstance(member.get("dir", ""), str):
         raise ValueError(f"member {index} has an invalid dir")
-    _check_ids(index, member)
+    ids = _check_ids(index, member)
     records = member.get(CANCEL_FIELD, [])
     if not isinstance(records, list) or not all(
-        # A record is checked as its own job's, so none is passed over as foreign.
-        isinstance(record, dict) and _valid_record(record, str(record.get("job_id")))
-        for record in records
+        _valid_record(record) and record["job_id"] in ids for record in records
     ):
         raise ValueError(f"member {index} has an invalid cancel record")
     if len({record["job_id"] for record in records}) != len(records):
         raise ValueError(f"member {index} has two cancel records for one job")
 
 
-def _check_ids(index: int, member: dict[str, Any]) -> None:
+def _check_ids(index: int, member: dict[str, Any]) -> set[str]:
     ids = member["job_ids"]
     if not isinstance(ids, list):
         raise ValueError(f"member {index} job_ids must be a list")
     for job_id in ids:
         if not is_job_id(job_id):
             raise ValueError(f"member {index} records invalid job ID {job_id!r}")
-    if len(set(ids)) != len(ids):
+    distinct = set(ids)
+    if len(distinct) != len(ids):
         raise ValueError(f"member {index} lists a job ID twice")
     # The set writes job_ids first, so job_id can lag the list, never lead it.
     single = member.get("job_id")
     if single is not None and single not in ids:
         raise ValueError(f"member {index} job_id {single!r} is not in its job_ids")
+    return distinct
 
 
 def _plan(

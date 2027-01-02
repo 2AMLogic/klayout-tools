@@ -4257,16 +4257,21 @@ fleet as it would for a single job ID. The optional positional request,
 order. The provisioner's bucket and jobs prefix must match, and klt must know
 the region. Every member with jobs must pass the following checks.
 
-- **Local records.** klt checks the member's `batch-receipt.json` and
-  `batch-shards.json` in `requests[].dir` if they name any of its jobs.
-  The jobs prefix, region, profile and bucket digest must agree wherever
-  recorded, including in a deck receipt's or shard's `location`.
-- **Member requests.** Each member could have selected a different fleet.
-  klt compares the `batch` settings in each readable `requests[].request`,
-  including a bucket inherited from `$KLT_BATCH_JOB_BUCKET` and defaults
-  from `batch-fleet.env` beside that member's provision script. The script
-  can come from the request or `$KLT_BATCH_PROVISION_SCRIPT`. Restore any
-  edited requests and the original settings before cancelling.
+- **Local records.** In each member's `requests[].dir`, klt checks
+  `batch-receipt.json`, `batch-shards.json` and the earlier deck jobs in
+  `batch-deck-jobs.json`. A newer run can replace a receipt or shard map,
+  leaving the archive as the only record of a job's region. For jobs in
+  that member's `job_ids`, the jobs prefix, region, profile and bucket
+  digest must agree wherever recorded, including in each job's `location`.
+  Unrelated archived jobs do not select the fleet.
+- **Member requests.** klt resolves each readable `requests[].request` as
+  it did for submission. For example, a member without a `batch.profile`
+  inherits `$KLT_BATCH_PROFILE`, then `BATCH_SUBMIT_PROFILE` from
+  `batch-fleet.env`, then the default profile. A positional request cannot
+  override a conflicting member profile. The bucket can come from
+  `$KLT_BATCH_JOB_BUCKET`. klt reads fleet defaults beside each member's
+  provision script, set in the request or by `$KLT_BATCH_PROVISION_SCRIPT`.
+  Restore any edited requests and the original settings before cancelling.
 - **Region.** A member's record or request must establish the region.
   A launch refused for capacity leaves no receipt for that job. If the
   request leaves the region to the environment, another member's record can
@@ -4287,9 +4292,11 @@ The command exits `1` without cancelling or writing anything in these cases.
 - `batch_set_manifest_invalid` means the supplied path cannot be opened or
   the manifest is malformed or inconsistent. klt requires schema version
   `1`, each member's `index` to match its position, a nonempty `request`
-  and a list of distinct valid `job_ids`. Any non-null `job_id` must occur
-  in that list. Saved `cancel` records must have valid, consistent fields
-  and at most one entry per job in a member.
+  and a list of distinct valid `job_ids`. Both a non-null `job_id` and
+  every saved `cancel` record's ID must occur in that member's list.
+  Saved records must have valid, consistent fields and at most one entry
+  per job in a member. Duplicate JSON keys and non-finite numbers are
+  rejected throughout the manifest.
 - `batch_set_destination_unverified` means a destination conflicts, a
   required file is unreadable, a region is unknown, or a required
   `job.json` check failed or found no job. If members used different

@@ -9,20 +9,21 @@ elsewhere.
 
 from __future__ import annotations
 
-import json
 import os
 from typing import Any
 
 from . import sim_batch
-from ._json_file import load_request_json
+from .sim_batch_cancel_checks import read_set_json
+from .sim_batch_destination import provision_script_path, resolve_batch_destination
 from .sim_batch_shards import _canonical_sha256
+from .sim_decks_jobs import EARLIER_JOBS_FILENAME, LOCATION_KEY
 from .sim_decks_shard_map import job_location
-from .sim_errors import SimError
 
 #: The files of a member directory that record where its jobs were sent.
 _DESTINATION_RECORDS = (
     sim_batch.BATCH_RECEIPT_FILENAME,
     sim_batch.BATCH_SHARDS_FILENAME,
+    EARLIER_JOBS_FILENAME,
 )
 
 #: The ``batch`` fields of a request that choose where its jobs are sent.
@@ -112,26 +113,20 @@ def _refuse_difference(member: dict[str, Any], source: str, differ: list[str]) -
 def _check_request(
     member: dict[str, Any], resolved: dict[str, Any], has_region: bool
 ) -> dict[str, str] | None:
-    """Compare the effective store, but return only fields the request pins.
+    """Compare the effective destination, but return only fields the request pins.
     Today's environment can reveal a conflict without proving which defaults
     applied when the set ran.
     """
     declared = _declared(member, has_region)
     if declared is None:
         return None
-    effective = declared.copy()
-    script = effective.pop("provision_script_path", None) or os.environ.get(
-        sim_batch.PROVISION_SCRIPT_ENV
-    )
-    fleet = sim_batch._read_fleet_config(os.path.expanduser(script)) if script else {}
-    bucket = os.environ.get(sim_batch.BUCKET_ENV) or fleet.get("BATCH_JOB_BUCKET")
-    if bucket:
-        effective.setdefault("bucket_sha256", _canonical_sha256(bucket))
-    if script:
-        effective.setdefault(
-            "jobs_prefix",
-            fleet.get("BATCH_JOBS_PREFIX") or sim_batch.DEFAULT_BATCH_JOBS_PREFIX,
-        )
+    script = provision_script_path(declared)
+    fleet = sim_batch._read_fleet_config(script) if script else {}
+    effective = resolve_batch_destination(declared, fleet)
+    # Match job_location's keys without exposing a bucket name in an error.
+    for fields in (effective, declared):
+        if "bucket" in fields:
+            fields["bucket_sha256"] = _canonical_sha256(fields.pop("bucket"))
     _refuse_difference(
         member,
         f"its request {member['request']} selects",
@@ -141,16 +136,16 @@ def _check_request(
 
 
 def _declared(member: dict[str, Any], has_region: bool) -> dict[str, str] | None:
-    """The explicit destination fields, as job_location names them."""
+    """Only the destination fields explicitly set in a member's request."""
     path = member["request"]
     try:
-        request = load_request_json(path, SimError)
-    except SimError as exc:
-        if has_region:
+        request = read_set_json(path)
+    except (OSError, ValueError, RecursionError) as exc:
+        if has_region and isinstance(exc, OSError):
             return None  # the job's own record or a store probe must place it
         raise ValueError(
-            f"does not establish which fleet its jobs were sent to: member "
-            f"{member['index']} has no record of it, and its request {path} "
+            f"does not establish which fleet its jobs were sent to: for member "
+            f"{member['index']}, its request {path} "
             f"cannot be read ({exc}). Run this command from the directory the "
             "set was run from, or cancel each job with --cancel JOB_ID"
         ) from exc
@@ -162,10 +157,7 @@ def _declared(member: dict[str, Any], has_region: bool) -> dict[str, str] | None
             f"member {member['index']}: its request {path} cannot be read "
             "(invalid batch destination settings)"
         )
-    declared = {key: batch[key] for key in _DECLARED_FIELDS if batch.get(key)}
-    if "bucket" in declared:
-        declared["bucket_sha256"] = _canonical_sha256(declared.pop("bucket"))
-    return declared
+    return {key: batch[key] for key in _DECLARED_FIELDS if batch.get(key)}
 
 
 def _check_records(
@@ -181,49 +173,54 @@ def _check_records(
         if not os.path.lexists(record):
             continue
         header, locations = _locations(record)
-        if not any(job in recorded for job, _ in locations):
-            continue
-        parts = [header, *(location for _, location in locations)]
-        _refuse_difference(
-            member,
-            f"{record} records",
-            [
-                key
-                for key in resolved
-                if any(key in part and part[key] != resolved[key] for part in parts)
-            ],
-        )
         for job, location in locations:
-            if job is not None and job in recorded:
-                recorded[job].update(
-                    key for key in resolved if key in header or key in location
+            if job is None or job not in recorded:
+                continue
+            # A reused directory can hold jobs from unrelated fleets. Check
+            # each of this member's jobs against both sources independently.
+            for part in (header, location):
+                keys = resolved.keys() & part.keys()
+                _refuse_difference(
+                    member,
+                    f"{record} records",
+                    [key for key in keys if part[key] != resolved[key]],
                 )
+                recorded[job].update(keys)
     return recorded
+
+
+def _entries(record: str, document: dict[str, Any]) -> list[dict[str, Any]]:
+    """A receipt, the rows of a shard map, or jobs saved before replacing either."""
+    if os.path.basename(record) == EARLIER_JOBS_FILENAME:
+        rows = document["jobs"]
+        if not isinstance(rows, list):
+            raise ValueError("jobs is not a list")
+        return [row["entry"] for row in rows]
+    rows = document.get("shards", [])
+    if not isinstance(rows, list):
+        raise ValueError("shards is not a list")
+    return [document, *rows]
 
 
 def _locations(
     record: str,
 ) -> tuple[dict[str, Any], list[tuple[str | None, dict[str, Any]]]]:
-    """The shared header and each job's location in a receipt or shard map."""
+    """The shared header and each job's location in a member record."""
     try:
-        with open(record, encoding="utf-8") as handle:
-            document = json.load(handle)
+        document = read_set_json(record)
         if not isinstance(document, dict):
             raise ValueError("not a JSON object")
-        rows = document.get("shards", [])
-        if not isinstance(rows, list):
-            raise ValueError("shards is not a list")
         locations = []
-        for entry in (document, *rows):
+        for entry in _entries(record, document):
             if not isinstance(entry, dict):
-                raise ValueError("a shard is not an object")
-            location = entry.get("location", {})
+                raise ValueError("a job entry is not an object")
+            location = entry.get(LOCATION_KEY, {})
             if not isinstance(location, dict):
                 raise ValueError("a job location is not an object")
             job = entry.get("job_id")
             locations.append((job if isinstance(job, str) else None, location))
         return document, locations
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
         raise ValueError(
             f"cannot be checked against {record}, which is unreadable ({exc})"
         ) from exc

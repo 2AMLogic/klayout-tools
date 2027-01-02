@@ -23,14 +23,14 @@ from test_sim_batch_async import _stderr_json
 
 def _refusal(runner, capsys, path, *extra, request=None, code=1):
     """The error envelope of a refused set cancel, which changed nothing."""
-    before = path.read_text() if path.is_file() else None
+    before = path.read_bytes() if path.is_file() else None
     argv = ["sim", *([str(request)] if request else []), "--cancel", str(path)]
 
     assert main([*argv, "--format", "json", *extra]) == code
 
     error = _stderr_json(capsys)["error"]
     assert runner.cancelled == []
-    assert (path.read_text() if path.is_file() else None) == before
+    assert (path.read_bytes() if path.is_file() else None) == before
     return error
 
 
@@ -75,6 +75,8 @@ def _record(**fields):
         (_set_later(job_ids=["B", "B"]), "lists a job ID twice"),
         (_set_later(cancel={}), "invalid cancel record"),
         (_set_later(cancel=["cancelled"]), "invalid cancel record"),
+        (_set_later(cancel=[_record(job_id="bad ID")]), "invalid cancel record"),
+        (_set_later(cancel=[_record(job_id="A")]), "invalid cancel record"),
         (_set_later(cancel=[_record(outcome="done")]), "invalid cancel record"),
         (_set_later(cancel=[_record(warnings="w")]), "invalid cancel record"),
         (_set_later(cancel=[_record(), _record()]), "two cancel records"),
@@ -90,6 +92,36 @@ def test_an_unusable_manifest_is_refused(tmp_path, monkeypatch, capsys, change, 
     assert error["code"] == SET_MANIFEST_CODE
     assert reason in error["message"]
     assert "Nothing was cancelled" in error["message"]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        '"job_ids": ["C"]',
+        '"cancel": [{"job_id": "B", "outcome": "unknown", "outcome": "finished"}]',
+        '"attempts": NaN',
+        '"attempts": Infinity',
+        '"attempts": -Infinity',
+        '"attempts": 1e400',
+    ],
+)
+def test_ambiguous_or_nonfinite_json_in_a_later_member_is_refused(
+    tmp_path, monkeypatch, capsys, extra
+):
+    runner = install(tmp_path, monkeypatch)
+    path = write_set(tmp_path, [["A"], ["B"]])
+    document = json.loads(path.read_text())
+    later = document["requests"][1]
+    later["job_id"] = None
+    del later["attempts"]
+    path.write_text(
+        json.dumps(document).replace('"job_ids": ["B"]', f'"job_ids": ["B"], {extra}')
+    )
+
+    error = _refusal(runner, capsys, path)
+
+    assert error["code"] == SET_MANIFEST_CODE
+    assert runner.calls == []
 
 
 @pytest.mark.parametrize("content", [None, "{", "[]"])
@@ -221,6 +253,22 @@ def test_a_member_shard_map_establishes_the_fleet(tmp_path, monkeypatch, capsys)
 
     assert cancel(path, capsys)[0] == 0
     assert runner.cancelled == ["A", "B"]
+
+
+def test_a_duplicate_profile_in_a_member_request_is_refused(
+    tmp_path, monkeypatch, capsys
+):
+    runner = install(tmp_path, monkeypatch)
+    path = write_set(tmp_path, [["A"], ["B"]])
+    (tmp_path / "req1.request.json").write_text(
+        '{"batch": {"profile": "other", "profile": ""}}'
+    )
+
+    error = _refusal(runner, capsys, path)
+
+    assert error["code"] == SET_DESTINATION_CODE
+    assert "duplicate JSON key" in error["message"]
+    assert runner.calls == []
 
 
 def test_one_region_must_be_established(tmp_path, monkeypatch, capsys):

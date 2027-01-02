@@ -22,7 +22,7 @@ from klayout_tools import sim_set
 from klayout_tools.cli import main
 from klayout_tools.output_lock import hold_output_dir
 from klayout_tools.sim_batch_observer import current_job_observer
-from klayout_tools.sim_decks_jobs import JobReceipt
+from klayout_tools.sim_decks_jobs import EARLIER_JOBS_FILENAME, JobReceipt
 from klayout_tools.sim_set_cancel import SET_DESTINATION_CODE
 from klayout_tools.sim_set_runtime import _Manifest, _record_job
 from test_sim_batch import (
@@ -163,6 +163,46 @@ def test_a_member_inheriting_a_different_prefix_is_refused(
     assert runner.calls == []
 
 
+@pytest.mark.parametrize("source", ["environment", "fleet"])
+@pytest.mark.parametrize("inherited", ["primary", "second"])
+def test_capacity_refused_members_keep_their_launch_profiles(
+    tmp_path, runner, monkeypatch, capsys, source, inherited
+):
+    """A pins the cancel profile. B inherits its own even without a receipt."""
+    monkeypatch.chdir(tmp_path)
+    _write_body(tmp_path)
+    first = _batch_request(tmp_path)
+    first["batch"]["profile"] = "primary"
+    Path("a.json").write_text(json.dumps(first))
+    Path("b.json").write_text(json.dumps(_batch_request(tmp_path)))
+    if source == "environment":
+        monkeypatch.setenv(sb.PROFILE_ENV, inherited)
+    with Path("batch-fleet.env").open("a") as fleet:
+        profile = "overridden" if source == "environment" else inherited
+        fleet.write(f"BATCH_SUBMIT_PROFILE={profile}\n")
+    for _ in "ab":
+        runner.queue("launch", fake_completed("", returncode=75, stderr="fleet full"))
+
+    sim_set.run_sim_set(["a.json", "b.json"], outdir="out", max_in_flight=1)
+
+    launches = [argv for argv in runner.calls if argv[1] == "launch"]
+    assert [argv[argv.index("--profile") + 1] for argv in launches] == [
+        "primary",
+        inherited,
+    ]
+    assert not list(Path("out").rglob(sb.BATCH_RECEIPT_FILENAME))
+    path = Path("out") / sim_set.MANIFEST_FILENAME
+    capsys.readouterr()
+    runner.calls.clear()
+    if inherited != "primary":
+        message = _refused(runner, capsys, path, SET_DESTINATION_CODE, "a.json")
+        assert "different batch profile" in message
+        assert runner.calls == []
+    else:
+        assert cancel(path, capsys, request="a.json")[0] == 0
+        assert runner.cancelled == [argv[3] for argv in launches]
+
+
 def test_a_bad_request_setting_cannot_hide_a_conflicting_bucket(
     tmp_path, runner, capsys
 ):
@@ -224,6 +264,56 @@ def test_the_location_a_deck_receipt_records_is_compared(tmp_path, runner, capsy
 
     assert "for member 1, " in message
     assert "records a different batch bucket_sha256 " in message
+
+
+@pytest.mark.parametrize("region", [HERE, "eu-west-1"])
+def test_archived_locations_are_checked_only_for_the_sets_jobs(
+    tmp_path, runner, capsys, region
+):
+    """Each new deck submission archives the previous receipt. Reusing the
+    directory leaves only the archive to place B, in the same store as A."""
+    path = write_set(tmp_path, [["A"], ["B"]], receipts=False)
+    write_request(tmp_path / "req0.request.json", region=HERE)
+    write_request(tmp_path / "req1.request.json", region=HERE)
+    directory = path.parent / "req1"
+    for job, where in [("unrelated", "other"), ("B", region), ("latest", HERE)]:
+        config = _config(tmp_path, region=where)
+        JobReceipt(str(directory), config, job, {}, {"deck": "0" * 64}).mark(
+            "launching"
+        )
+
+    if region != HERE:
+        message = _refused(runner, capsys, path, SET_DESTINATION_CODE)
+        assert EARLIER_JOBS_FILENAME in message
+        assert "different batch region" in message
+        assert runner.calls == []
+    else:
+        assert cancel(path, capsys)[0] == 0
+        assert runner.cancelled == ["A", "B"]
+        assert [argv[-1] for argv in runner.argvs_matching("head-object")] == [
+            "jobs/A/job.json"
+        ]
+
+
+@pytest.mark.parametrize(
+    "archive",
+    [
+        "{",
+        '{"jobs": {}}',
+        '{"jobs": [{}]}',
+        '{"jobs": [{"entry": {"job_id": "B", "job_id": "other"}}]}',
+    ],
+)
+def test_an_unreadable_deck_archive_blocks_cancellation(
+    tmp_path, runner, capsys, archive
+):
+    path = write_set(tmp_path, [["A"], ["B"]])
+    (path.parent / "req1" / EARLIER_JOBS_FILENAME).write_text(archive)
+
+    message = _refused(runner, capsys, path, SET_DESTINATION_CODE)
+
+    assert EARLIER_JOBS_FILENAME in message
+    assert runner.calls == []
 
 
 def test_every_state_the_set_flushes_is_cancelled_from_its_list(
@@ -308,6 +398,57 @@ def test_a_running_set_with_members_elsewhere_is_refused(
     assert cancel(path, capsys)[0] == 0
     assert runner.cancelled == ["A", "B"]
     assert records(path) == {"A": "cancelled", "B": "cancelled"}
+
+
+@pytest.mark.parametrize("failure", ["interrupt", "report"])
+def test_an_abandoned_worker_cannot_overwrite_a_completed_cancel(
+    tmp_path, runner, monkeypatch, capsys, failure
+):
+    """B can still be blocked outside the manifest directory when the set ends."""
+    monkeypatch.setattr(sim_set, "SET_POLL_INTERVAL_S", 0.01)
+    paths = [tmp_path / name / "request.json" for name in "AB"]
+    for path in paths:
+        path.parent.mkdir()
+        write_request(path, region=HERE)
+    release = threading.Event()
+    workers = []
+
+    def run(path, *, artifacts_dir, **kwargs):
+        job = Path(path).parent.name
+        observer = current_job_observer()
+        observer.on_job(job)
+        if job == "B":
+            workers.append(threading.current_thread())
+            observer.on_state(job, "pending")
+            release.wait(30)
+            if failure == "interrupt":
+                raise KeyboardInterrupt
+            # A file at the report directory causes write_member_report to fail.
+            Path(artifacts_dir).parent.mkdir(parents=True, exist_ok=True)
+            Path(artifacts_dir).touch()
+        return {"status": "pass", "environment": {"remote": {"job_id": job}}}
+
+    manifest = paths[0].parent / ".klt" / "sim" / sim_set.MANIFEST_FILENAME
+    try:
+        result = sim_set.run_sim_set(
+            list(map(str, paths)), run=run, max_in_flight=1, capacity_wait_s=0.05
+        )
+        assert result["requests"][1]["error"]["code"] == sim_set.NOT_LAUNCHED_CODE
+        capsys.readouterr()
+        assert cancel(manifest, capsys)[0] == 0
+        assert runner.cancelled == ["A", "B"]
+        assert records(manifest) == {"A": "cancelled", "B": "cancelled"}
+        saved = manifest.read_bytes()
+    finally:
+        release.set()
+        for worker in workers:
+            worker.join(30)
+    (worker,) = workers
+    assert not worker.is_alive()
+    assert manifest.read_bytes() == saved
+    runner.cancelled.clear()
+    assert cancel(manifest, capsys)[0] == 0
+    assert runner.cancelled == []
 
 
 @pytest.mark.parametrize("owned", ["manifest", "directory"])

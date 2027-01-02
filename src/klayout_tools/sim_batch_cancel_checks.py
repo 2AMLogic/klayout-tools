@@ -1,6 +1,6 @@
-"""What ``klt sim --cancel <dir>/batch-shards.json`` checks before it acts on a
-shard map (issue #12375): the map's shape, its saved cancel records, and the
-request and destination it was written for.
+"""Preflight checks for ``klt sim --cancel``: the shard map's shape, request
+and destination (issue #12375), the stopped set's JSON files (issue #12616)
+and the saved cancel records common to both.
 
 Every refusal here comes before the first cancel and leaves the map untouched.
 """
@@ -8,6 +8,7 @@ Every refusal here comes before the first cancel and leaves the map untouched.
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 from . import (
@@ -62,6 +63,33 @@ _BINDING = (
     "request_sha256",
     sim_batch_shard_map.DISPATCH_DIGEST_FIELD,
 )
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A second key must never hide a job list, destination or previous outcome."""
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return result
+
+
+def _finite_float(text: str) -> float:
+    """Reject non-JSON constants and literals that would be rewritten as infinity."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("non-finite JSON number")
+    return value
+
+
+def read_set_json(path: str) -> Any:
+    """Decode a set manifest or its supporting fleet evidence without ambiguity."""
+    with open(path, encoding="utf-8") as handle:
+        return json.load(
+            handle,
+            object_pairs_hook=_unique_object,
+            parse_constant=_finite_float,
+            parse_float=_finite_float,
+        )
 
 
 def settled(record: dict[str, Any]) -> bool:
@@ -158,11 +186,11 @@ def _check_row(row: dict[str, Any], states: tuple[str | None, ...]) -> None:
         raise ValueError(f"shard {index} has an invalid cancel record")
 
 
-def _valid_record(record: Any, job_id: str) -> bool:
-    """Whether a saved cancel record can be trusted and printed."""
+def _valid_record(record: Any, job_id: str | None = None) -> bool:
+    """Check a saved record. Only a shard row can retain a replaced job's record."""
     if not (isinstance(record, dict) and isinstance(record.get("job_id"), str)):
         return False
-    if record["job_id"] != job_id:
+    if job_id is not None and record["job_id"] != job_id:
         return True  # another job's record is neither trusted nor shown
     texts = ("attempted_at", "detail", "error_code", "hint")
     lists = [record.get(key, []) for key in ("warnings", "unterminated_instances")]

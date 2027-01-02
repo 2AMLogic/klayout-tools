@@ -179,6 +179,10 @@ class _Manifest:
         ``job_ids``."""
         with self._lock:
             entry = self._entries[index]
+            if index in self._frozen:
+                # A late worker can fail after the set released the manifest.
+                # Even an unchanged flush would erase subsequent cancels.
+                return dict(entry)
             entry.update(fields)
             ids = entry["job_ids"]
             ids = ids + [job_id for job_id in extra_job_ids if job_id not in ids]

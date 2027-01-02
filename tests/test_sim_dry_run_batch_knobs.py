@@ -245,9 +245,7 @@ def test_pointer_budget_environment_default_is_host_config_not_a_request_knob(
 # ``_validate_batch_request_knobs`` hand-mirrors the request-only resolvers
 # ``resolve_batch_config`` calls; drift has happened twice (#5674, #6437). The
 # guard reads both function bodies with ``ast`` and compares the names they
-# call. Accepted gap: knobs read inline (``batch_spec.get("bucket")``,
-# ``profile``, ``region``, ``jobs_prefix``) go through no resolver function, so
-# a name-based guard cannot see them.
+# call. The host-dependent resolvers are listed separately below.
 
 #: Resolvers ``resolve_batch_config`` calls that the validator deliberately
 #: does not. A new resolver must either be mirrored in the validator or be
@@ -256,6 +254,10 @@ UNMIRRORED_RESOLVERS = {
     "_resolve_provision_script": (
         "host config: it locates the provision script on this host, so a dry "
         "run on a bare host must not fail on it before the bucket resolves"
+    ),
+    "resolve_batch_destination": (
+        "the bucket, prefix, profile and region inherit host and fleet settings "
+        "only available after locating the provision script"
     ),
     "resolve_poll_interval_s": (
         "parsed only after the provision script and bucket resolve; its dry-run "

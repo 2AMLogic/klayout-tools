@@ -21,10 +21,11 @@ not `klt --version`, if you need to detect this kind of drift. See
   member and all shards of a sharded one are reached, which a per-member
   `batch-receipt.json` does not name. Each outcome is reported and written
   into the manifest, the command exits `4` while any job is unresolved or
-  unrecorded, and a repeat sends only those. Before the first cancel, every
-  member's receipt or shard map and its request file are compared with the
-  resolved fleet. For jobs whose bucket or prefix remains uncertain, klt
-  checks for `job.json` in that store. A conflict or failed check stops the run
+  unrecorded, and a repeat sends only those. Before the first cancel, klt
+  checks each member's receipt, shard map, archived deck jobs and effective
+  request settings against the fleet. For jobs whose bucket or prefix remains
+  uncertain, klt checks for `job.json` in that store. A conflict or failed
+  check stops the run
   (`batch_set_manifest_invalid`, `batch_set_destination_unverified`). A bare
   `set-manifest.json` argument now names that file; it was sent as a job ID
   before. The job-ID and shard-map forms are otherwise unchanged.
