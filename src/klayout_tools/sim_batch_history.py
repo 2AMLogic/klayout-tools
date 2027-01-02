@@ -88,15 +88,16 @@ def _carried(record: Any) -> dict[str, Any]:
     return record if isinstance(record, dict) and _usable(record) else {}
 
 
-def discard(artifacts_dir: str, record_path: str) -> None:
+def discard(
+    artifacts_dir: str, record_path: str, *, keep_history: bool = False
+) -> None:
     """Remove the completion record a fresh run supersedes, then the history
     that went with it, so that a later ``--resume`` cannot list an earlier
-    run's jobs (issue #12137)."""
+    run's jobs (issue #12137). ``keep_history`` leaves the history of another
+    request whose jobs are still to be collected from here (issue #12613)."""
     history_path = os.path.join(artifacts_dir, _FILENAME)
-    for kind, path in (
-        ("completion record", record_path),
-        ("run history", history_path),
-    ):
+    superseded = [("completion record", record_path), ("run history", history_path)]
+    for kind, path in superseded[:1] if keep_history else superseded:
         try:
             os.remove(path)
         except FileNotFoundError:
