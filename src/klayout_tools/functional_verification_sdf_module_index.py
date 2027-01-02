@@ -35,7 +35,11 @@ from bisect import bisect_left
 from collections.abc import Iterable, Iterator
 from functools import lru_cache
 
-from ._verilog_text import VERILOG_OPAQUE_PATTERN, strip_verilog_comments
+from ._verilog_text import (
+    VERILOG_OPAQUE_PATTERN,
+    mask_verilog_comments_and_strings,
+    strip_verilog_comments,
+)
 from .functional_verification_hdl_units import _HDL_LITERAL
 
 #: The head of a ``module <name> ... endmodule`` chunk: the keyword and the
@@ -65,6 +69,12 @@ _ENDMODULE_LENGTH = len("endmodule")
 
 #: What may separate ``module`` from a name: whitespace and comments.
 _VERILOG_GAP = r"(?:\s|//[^\n]*\n|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/)+"
+
+#: Every ``module`` keyword that may open a declaration in a text that was not
+#: lexed, with the word that follows it. The gap is looked at and not consumed:
+#: a comment holding ``module`` must not hide the declaration after it. The
+#: literal comes first, which lets ``re`` search for it directly.
+_MAY_DECLARE_RE = re.compile(rf"module(?<!\wmodule)(?={_VERILOG_GAP}(\w*))")
 
 
 def _may_declare(text: str, module: str) -> bool:
@@ -105,8 +115,12 @@ class _VerilogModuleIndex:
         self._ends = [match.start() for match in _VERILOG_ENDMODULE_RE.finditer(text)]
 
     def chunks(self, cell: str) -> Iterator[str]:
-        """``cell``'s ``module <cell> ... endmodule`` chunks in this text,
-        exactly as ``finditer`` over :data:`_VERILOG_MODULE_CHUNK_TEMPLATE`
+        """The text of each of ``cell``'s :meth:`spans`."""
+        return (self._text[start:end] for start, end in self.spans(cell))
+
+    def spans(self, cell: str) -> Iterator[tuple[int, int]]:
+        """Where ``cell``'s ``module <cell> ... endmodule`` chunks are in this
+        text, exactly as ``finditer`` over :data:`_VERILOG_MODULE_CHUNK_TEMPLATE`
         yields them: each runs from a header the head regex matches at to
         the first ``endmodule`` after that header, and none overlaps the
         chunk before it.
@@ -132,7 +146,36 @@ class _VerilogModuleIndex:
             if end == len(self._ends):
                 break
             cursor = self._ends[end] + _ENDMODULE_LENGTH
-            yield text[start:cursor]
+            yield start, cursor
+
+
+class _ModuleSources:
+    """Several Verilog source texts, for looking up many modules in them.
+
+    Each text is searched for ``module`` headers once, and lexed at most once,
+    when it may declare a module that is asked for. Looking up every child of
+    a hierarchical netlist then reads the netlist twice, not twice per child
+    (issue #12559)."""
+
+    def __init__(self, texts: list[str]) -> None:
+        self._texts = texts
+        self._words = [set(_MAY_DECLARE_RE.findall(text)) for text in texts]
+        self._indexes: dict[int, _VerilogModuleIndex] = {}
+
+    def declaration(self, module: str) -> str | None:
+        """The source text of ``module``'s first declaration, comments and
+        strings included. One inside a comment or a string is not one."""
+        word = re.split(r"\W", module, maxsplit=1)[0]
+        for number, text in enumerate(self._texts):
+            if word not in self._words[number]:
+                continue
+            if number not in self._indexes:
+                self._indexes[number] = _VerilogModuleIndex(
+                    mask_verilog_comments_and_strings(text)
+                )
+            for start, end in self._indexes[number].spans(module):
+                return text[start:end]
+        return None
 
 
 def _balanced_group(text: str, start: int) -> tuple[str, int] | None:

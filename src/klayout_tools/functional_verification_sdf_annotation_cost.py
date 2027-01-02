@@ -34,13 +34,13 @@ from dataclasses import dataclass
 from ._broken_pipe import print_best_effort
 from ._text import read_text
 from .functional_verification_sdf import (
-    _SDF_INTERCONNECT_HEAD_RE,
     _read_verilog_source_texts,
-    _sdf_interconnect_entries,
     _sdf_split_unescaped,
 )
-from .functional_verification_sdf_instance import _find_gate_level_module
+from .functional_verification_sdf_instance import _parse_gate_level_declaration
+from .functional_verification_sdf_module_index import _ModuleSources
 from .functional_verification_sdf_rename import _sdf_divider
+from .sdf_syntax import interconnect_endpoints
 
 #: Name comparisons above which the line is printed. At the measured rates
 #: this is about one to four minutes of annotation in each simulator process.
@@ -75,11 +75,13 @@ class AnnotationCost:
 def _children_of(source_texts: list[str]) -> _Children:
     """Each module's child instances in the order vvp searches them, read
     once per module. A module outside the gate-level grammar has none."""
+    sources = _ModuleSources(source_texts)
     known: dict[str, dict[str, tuple[int, str]]] = {}
 
     def children(module: str) -> dict[str, tuple[int, str]]:
         if module not in known:
-            parsed = _find_gate_level_module(source_texts, module)
+            declaration = sources.declaration(module)
+            parsed = declaration and _parse_gate_level_declaration(declaration, module)
             cells = {
                 str(instance["name"]): str(instance["cell"])
                 for instance in (parsed["instances"] if parsed else [])
@@ -112,6 +114,7 @@ def estimate_annotation_cost(
 ) -> AnnotationCost | None:
     """Count the ``INTERCONNECT`` entries of ``sdf_paths`` and the name
     comparisons Icarus makes to resolve their endpoints below ``scope_module``.
+    The entries are the ones the report's ``interconnect_delays`` counts.
 
     Only instance names are searched for: a port, the last component of an
     endpoint, is matched against its own cell's ports. ``None`` when a file
@@ -124,15 +127,14 @@ def estimate_annotation_cost(
         if text is None:
             return None
         divider = _sdf_divider(text)
-        for cell_instance, _, entry in _sdf_interconnect_entries(text):
+        for cell_instance, endpoints in interconnect_endpoints(text):
             entries += 1
-            head = _SDF_INTERCONNECT_HEAD_RE.match(entry)
-            if head is None:
+            if endpoints is None:
                 continue
             # Icarus resolves the CELL's own instance once, not per entry.
             cell_path = _sdf_split_unescaped(cell_instance, divider)
             _, cell_module = _walk(cell_path, scope_module, children)
-            for endpoint in head.groups():
+            for endpoint in endpoints:
                 instances = _sdf_split_unescaped(endpoint, divider)[:-1]
                 comparisons += _walk(instances, cell_module, children)[0]
     return AnnotationCost(entries, comparisons)

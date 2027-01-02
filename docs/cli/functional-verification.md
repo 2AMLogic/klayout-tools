@@ -2748,9 +2748,10 @@ wire that nothing drives is discarded by the compiler.
 **The slow-annotation warning (issue #12559).** Before the build, klt counts
 the comparisons for the files `$sdf_annotate` will read and the sources the
 build compiles: for every `INTERCONNECT` endpoint and every instance name in
-its path, the place of that instance among the instances of its scope. Above
-1,000,000,000 comparisons it prints one line on stderr. This is the line for
-a flat chain of 32,000 cells:
+its path, the place of that instance among the instances of its scope. The
+entries are the ones the report's `interconnect_delays` counts, in any keyword
+case, spacing or commenting SDF allows. Above 1,000,000,000 comparisons klt
+prints one line on stderr. This is the line for a flat chain of 32,000 cells:
 
 ```text
 klt functional-verification: warning: options.sdf: Icarus Verilog will resolve the 31999 INTERCONNECT entries of this SDF with about 1.0e+09 instance-name comparisons, an estimated 51 s to 4 min of $sdf_annotate in each simulator process. It prints nothing meanwhile, and no test starts until it ends. The time grows with the number of instances in one scope: see 'Runtime of a large annotated run' in docs/cli/functional-verification.md
@@ -2785,7 +2786,10 @@ The count leaves three things out:
   5,000, against 4.42 s for the 10,000-instance chain's `INTERCONNECT`
   entries in the same session. Read the estimate as a floor under `all`.
 - A scope whose module klt cannot read as a gate-level netlist has no instance
-  list. klt then counts nothing and prints nothing.
+  list. klt then counts nothing and prints nothing. An ANSI port header
+  (`module top (input a, ...)`), one parameterized instance
+  (`buf1 #(.W(2)) u1 (...)`) or one instance array (`buf1 u [1:0] (...)`) in
+  the module is enough for that.
 
 The count follows the size of each scope, not of the design, so two changes
 to the netlist shorten the annotation. A netlist written with its hierarchy

@@ -68,6 +68,34 @@ def test_large_flat_netlist_is_announced_before_the_build(
     assert report["environment"]["sdf"]["interconnect_delays"]["total"] == 31_999
 
 
+@pytest.mark.parametrize(
+    ("written", "respelled"),
+    [
+        ("(INTERCONNECT", "( INTERCONNECT"),
+        ("(INTERCONNECT", "(interconnect"),
+        ("    (INTERCONNECT", "    // (INTERCONNECT a y (1))\n    (INTERCONNECT"),
+    ],
+    ids=["space", "lower-case", "commented-out-entries"],
+)
+def test_line_is_the_same_for_every_spelling_of_the_sdf(
+    tmp_path, monkeypatch, capsys, written, respelled
+):
+    """The line counts the entries the report counts, however they are written."""
+    bound = chain_comparisons(50) - 1
+    monkeypatch.setattr(annotation_cost, "SLOW_ANNOTATION_COMPARISONS", bound)
+    sdf = chain_sdf(50).replace(written, respelled)
+    exit_code, runner, final = run_command(
+        tmp_path, monkeypatch, capsys, chain(50), sdf
+    )
+
+    assert exit_code == 0, final.err
+    assert runner.at_build is not None
+    assert runner.at_build[1].startswith(WARNING)
+    assert "the 49 INTERCONNECT entries" in runner.at_build[1]
+    report = json.loads(final.out)
+    assert report["environment"]["sdf"]["interconnect_delays"]["total"] == 49
+
+
 def test_small_netlist_is_not_announced(tmp_path, monkeypatch, capsys):
     exit_code, runner, final = run_command(
         tmp_path, monkeypatch, capsys, chain(50), chain_sdf(50)

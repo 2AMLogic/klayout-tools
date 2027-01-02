@@ -31,12 +31,14 @@ from helpers.sdf_annotate_chain import (
 )
 from helpers.tool_probes import SKIP_NO_ICARUS as needs_icarus
 from klayout_tools import functional_verification_sdf_annotation_cost as annotation_cost
+from klayout_tools import functional_verification_sdf_module_index as module_index
 from klayout_tools.functional_verification_sdf_annotation_cost import (
     SLOW_ANNOTATION_COMPARISONS,
     AnnotationCost,
     estimate_annotation_cost,
     warn_slow_annotation,
 )
+from klayout_tools.sdf_syntax import interconnect_delay_counts
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MEASURE_SCRIPT = REPO_ROOT / "scripts" / "measure_sdf_annotate_scaling.py"
@@ -197,6 +199,109 @@ def test_entry_without_two_endpoints_is_counted_and_costs_nothing(tmp_path):
         [str(tmp_path / "flat.sdf")], [str(tmp_path / "flat.v")], "top"
     )
     assert cost == AnnotationCost(interconnect_entries=2, comparisons=1 + 2)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        pytest.param({"(INTERCONNECT": "( INTERCONNECT"}, id="space"),
+        pytest.param({"(INTERCONNECT": "(\n\tINTERCONNECT"}, id="line-break"),
+        pytest.param({"INTERCONNECT": "interconnect"}, id="lower-case"),
+        pytest.param(
+            {
+                "(CELL\n": "( cell\n",
+                "(INSTANCE": "( instance",
+                "(DELAY\n": "( delay\n",
+                "(ABSOLUTE": "( absolute",
+            },
+            id="enclosing-clauses",
+        ),
+        pytest.param({"_.Y ": "_ . Y /* to */ "}, id="inside-the-path"),
+        pytest.param(
+            {"(INTERCONNECT": "(INTERCONNECT /* (a b) */"}, id="before-the-path"
+        ),
+        pytest.param(
+            {"(INTERCONNECT": "// (INTERCONNECT a.Y b.A (1))\n (INTERCONNECT"},
+            id="commented-out-entries",
+        ),
+    ],
+)
+@pytest.mark.parametrize("instance", ["", "blk"])
+def test_spelling_of_the_sdf_does_not_change_the_estimate(tmp_path, changes, instance):
+    """Icarus reads SDF keywords in any case, with whitespace and comments
+    between tokens. Every spelling of one file is one estimate, over the
+    entries the report's ``interconnect_delays`` counts."""
+    top = (
+        "module top (a, y);\n input a;\n output y;\n"
+        " block blk (.a(a), .y(y));\nendmodule\n"
+    )
+    scope = "top" if instance else "block"
+    plain = chain_sdf(30).replace("(INSTANCE)", f"(INSTANCE {instance})")
+    respelled = plain
+    for written, other in changes.items():
+        assert written in respelled
+        respelled = respelled.replace(written, other)
+    for name, text in (
+        ("flat.v", chain(30, name="block") + top),
+        ("flat.sdf", respelled),
+    ):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    cost = estimate_annotation_cost(
+        [str(tmp_path / "flat.sdf")], [str(tmp_path / "flat.v")], scope
+    )
+    assert cost == AnnotationCost(29, chain_comparisons(30))
+    assert interconnect_delay_counts(respelled) == (29, 29, 0)
+
+
+def test_quoted_and_root_level_entries_are_counted_as_the_report_does(tmp_path):
+    """An entry in a string is not one. One in a ``DELAY`` outside every
+    ``CELL`` is, and its endpoints start at the scope."""
+    sdf = (
+        '(DELAYFILE (DESIGN "(CELL (DELAY (ABSOLUTE (INTERCONNECT a b (1))))")\n'
+        f" (DELAY (ABSOLUTE (INTERCONNECT u\\/_0_.Y u\\/_1_.A {DELAY}))))\n"
+    )
+    assert interconnect_delay_counts(sdf) == (1, 1, 0)
+    assert _estimate(tmp_path, chain(3), sdf) == 1 + 2
+
+
+def test_each_source_is_lexed_once_however_many_modules_are_looked_up(
+    tmp_path, monkeypatch
+):
+    """A hierarchical netlist asks for one module per child. Each lookup used
+    to lex the whole source again, which grew with the square of the number of
+    children. A source that declares none of them is not lexed at all."""
+    children = 40
+    blocks = "".join(chain(2, name=f"child{k}") for k in range(children))
+    cells = "".join(f" child{k} blk{k} (.a(a));\n" for k in range(children))
+    netlist = f"{blocks}module top (a);\n input a;\n{cells}endmodule\n"
+    sdf = sdf_file(
+        "".join(
+            f"    (INTERCONNECT blk{k}.u\\/_0_.Y blk{k}.u\\/_1_.A {DELAY})\n"
+            for k in range(children)
+        )
+    )
+    lexed: list[str] = []
+    searched: list[str] = []
+    mask = module_index.mask_verilog_comments_and_strings
+    headers = module_index._MAY_DECLARE_RE
+
+    class Headers:
+        def findall(self, text: str) -> list[str]:
+            searched.append(text)
+            return headers.findall(text)
+
+    monkeypatch.setattr(
+        module_index,
+        "mask_verilog_comments_and_strings",
+        lambda text: lexed.append(text) or mask(text),
+    )
+    monkeypatch.setattr(module_index, "_MAY_DECLARE_RE", Headers())
+    places = range(1, children + 1)
+
+    # Each entry looks its child up twice, then ``u/_0_`` and ``u/_1_`` in it.
+    assert _estimate(tmp_path, netlist, sdf) == sum(2 * at + 1 + 2 for at in places)
+    assert lexed == [netlist]
+    assert searched == [netlist, CELLS]
 
 
 def test_scope_outside_the_gate_level_grammar_is_counted_as_no_instances(tmp_path):
