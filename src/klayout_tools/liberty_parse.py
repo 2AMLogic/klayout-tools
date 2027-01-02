@@ -13,13 +13,11 @@ pin scan and dont-use validation (:mod:`klayout_tools.restructure`,
 :mod:`klayout_tools.liberty_compare` re-exports every public name here under
 the module they were split out of (issue #8444).
 
-The default mode is deliberately forgiving about two defects, because those
-callers read a file they already trust for the few fields they use: a
-missing ``;`` after either attribute form is tolerated, and a repeated
-attribute keeps its last value. ``strict=True`` (issue #9384) opts out of
-both -- :mod:`klayout_tools.liberty_check`, behind ``klt liberty check``,
-is the strict caller -- and leaves the default untouched for every caller
-above.
+The default mode is deliberately forgiving because those callers read a
+file they already trust for the few fields they use. It tolerates missing
+``;`` terminators and keeps the last value of a repeated attribute.
+``klt liberty check`` and ``klt liberty merge`` use ``strict=True`` to check
+terminators, repeated attributes and double quotes.
 
 Stdlib-only, with no ``klayout_tools`` imports, so it sits in shared core
 and any verb group may import it.
@@ -106,7 +104,12 @@ class Group:
 
 
 _TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"|[(){}:;,]|[^\s(){}:;,"]+')
-_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_COMMENT_RE = re.compile(r"/\*(?s:.*?)\*/")
+# Match comments and complete strings before a lone quote. Only a backslash
+# continuation lets a string reach the next line in strict mode.
+_STRICT_COMMENT_OR_STRING_RE = re.compile(
+    _COMMENT_RE.pattern + r'|"(?:[^"\\\r\n]|\\\r?\n|\\.)*"|"'
+)
 _BIT_RANGE_RE = re.compile(r"\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\]")
 _BIT_INDEX_RE = re.compile(r"-?[0-9]+")
 
@@ -153,8 +156,8 @@ def parse_liberty_text(
     a path (:func:`parse_liberty` itself reads the file, then calls this).
     Raises :class:`LibertyParseError` for text with no ``library()`` group
     or an unclosed group -- never returns a partial tree. With ``strict``,
-    also for a missing ``;`` after either attribute form or a repeated
-    singleton attribute within one group (the module docstring).
+    also for an unmatched double quote, a missing ``;`` after either attribute
+    form or a repeated singleton attribute within one group.
     """
     if strict:
         return _parse_text(text, source, strict=True)
@@ -164,8 +167,26 @@ def parse_liberty_text(
         return _parse_text(text, source)  # re-parse so the error names ``source``
 
 
+def _strip_comments_strict(text: str, source: str) -> str:
+    """Check quotes before removing comments or folding line continuations."""
+
+    def replace(match: re.Match[str]) -> str:
+        token = match[0]
+        if token == '"':
+            line = text.count("\n", 0, match.start()) + 1
+            raise LibertyParseError(
+                f"'{source}': unmatched double quote on line {line}"
+            )
+        return token if token.startswith('"') else " "
+
+    return _STRICT_COMMENT_OR_STRING_RE.sub(replace, text)
+
+
 def _parse_text(text: str, source: str, *, strict: bool = False) -> Group:
-    text = _COMMENT_RE.sub(" ", text).replace("\\\r\n", " ").replace("\\\n", " ")
+    text = (
+        _strip_comments_strict(text, source) if strict else _COMMENT_RE.sub(" ", text)
+    )
+    text = text.replace("\\\r\n", " ").replace("\\\n", " ")
     tokens = _TOKEN_RE.findall(text)
     return _Parser(tokens, source, strict=strict).library()
 

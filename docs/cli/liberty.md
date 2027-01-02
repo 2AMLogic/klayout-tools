@@ -44,6 +44,10 @@ forgiving for the callers that read a library they already trust (`klt
 characterize --compare-to`, `klt synthesize`'s pin scan); strict mode refuses:
 
 - an unclosed group;
+- an unmatched double quote. The finding gives the original 1-based line
+  number of the quote. Use a trailing backslash to continue a string onto
+  the next line. Escaped quotes (`\"`) inside strings and quotes inside
+  `/* ... */` comments do not end or start strings.
 - a missing `;` after either attribute form -- `name : value` and
   `name (args)` -- including one whose value would otherwise swallow the next
   attribute;
@@ -314,8 +318,9 @@ A file that could not be read or parsed has only `path`, `status` and
 ### `findings[]` entries
 
 - `code` -- one of the codes below.
-- `message` -- one sentence locating the problem; for anything inside a
-  group it starts with the group's `/`-joined path
+- `message` -- one sentence locating the problem. An unmatched quote is
+  reported by line before the reader builds the group tree. Findings within
+  a parsed group include the group's `/`-joined path
   (`library(inv)/cell(inv)/pin(Y)/timing()/cell_rise(tpl)`).
 - `path` -- the input the finding belongs to.
 - `cell`, `pin`, `group` -- the cell name, the pin name and the group path it
@@ -327,7 +332,7 @@ A file that could not be read or parsed has only `path`, `status` and
 
 | `code` | Meaning |
 | --- | --- |
-| `syntax` | The strict parser refused the file: an unclosed group, a missing `;`, a repeated singleton attribute, a malformed attribute or no `library()` group. |
+| `syntax` | The file has an unclosed group, an unmatched double quote, a missing `;`, a repeated singleton attribute, a malformed attribute or no `library()` group. |
 | `unreadable` | The file could not be read. |
 | `library_name_mismatch` | The `library` name differs from the file stem. |
 | `undefined_bus_type` | A `bus` names a `bus_type` the library does not define (or declares none, or one with no usable range). |
