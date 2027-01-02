@@ -789,6 +789,21 @@ def _backend_source(backend: str | None, request: dict[str, Any]) -> str:
     return "default"
 
 
+def resolve_flow_backend(
+    backend: str | None, request: dict[str, Any]
+) -> tuple[str, bool]:
+    """:func:`resolve_backend` for a verb the launch service does not run
+    (``klt place-and-route``). A host-default ``batch-service`` is ``local``
+    there: the variable is a preference, so it must not stop a flow that ran
+    before it was set, and a host set to it is not expected to hold the
+    credential ``batch`` launches with. An explicit choice is returned as is,
+    for the verb to refuse."""
+    resolved, from_host_default = resolve_backend(backend, request)
+    if from_host_default and resolved == sim_batch_service.BACKEND:
+        resolved = "local"
+    return resolved, from_host_default
+
+
 def yield_host_default_backend(
     backend: str, from_host_default: bool, *, reason_ok: bool
 ) -> str:
@@ -1581,12 +1596,13 @@ def _dispatch_command_request(
         budget_s, plot_dir, fail_fast_probe, fail_on_diagnostic
     )
     resolved_backend, from_host_default = resolve_backend(backend, request)
-    _refuse_unknown_backend(resolved_backend, from_host_default, "command-list")
+    _refuse_unknown_backend(resolved_backend, from_host_default)
     resolved_backend = yield_host_default_backend(
         resolved_backend,
         from_host_default,
         reason_ok=len(request.get(sim_commands.COMMANDS_FIELD) or ()) > 1,
     )
+    _refuse_unknown_backend(resolved_backend, from_host_default, "command-list")
     request_dir = os.path.dirname(os.path.abspath(request_path))
     outdir = sim_commands.resolve_outdir(artifacts_dir, request_dir)
     if _ownership is not None:
@@ -1638,13 +1654,15 @@ def _dispatch_deck_request(
     resolving the backend as for corners (flag > request > host default)
     and refusing corner-only flags by name."""
     host_backend, from_host_default = resolve_backend(backend, request)
-    _refuse_unknown_backend(host_backend, from_host_default, "deck-list")
+    _refuse_unknown_backend(host_backend, from_host_default)
     # One deck stays local under a host default unless PDK matching needs batch.
     resolved_backend = yield_host_default_backend(
         host_backend,
         sim_batch_pdk.allow_backend_fallback(request, host_backend, from_host_default),
         reason_ok=len(request.get(sim_decks.DECKS_FIELD) or ()) > 1,
     )
+    # After the yield: a host default must not refuse a list that stays here.
+    _refuse_unknown_backend(resolved_backend, from_host_default, "deck-list")
     # Validate detached deck submissions before dispatching a job or shard map.
     if submit_only:
         refuse_unsupported_submit_only(resolved_backend, resume, plot_dir)

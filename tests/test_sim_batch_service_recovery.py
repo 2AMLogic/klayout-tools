@@ -217,6 +217,30 @@ def test_a_queue_timeout_claims_no_release_it_cannot_confirm(worker, tmp_path, a
     assert open_ids(outdir) == [worker.creates[0]["job_id"]]
 
 
+def test_a_confirmed_withdrawal_lets_the_next_run_submit_anew(worker, tmp_path):
+    """The timeout's advice is to submit again later. The withdrawn request
+    is forgotten, so doing that is not answered with the cancelled one."""
+    worker.stay_queued = True
+    outdir = tmp_path / "out"
+    path = write_request(
+        tmp_path, batch={"poll_interval_s": 0.0, "capacity_wait_s": 0.05}
+    )
+
+    error = refused(path, outdir)
+
+    assert error.code == "batch_concurrency_cap"
+    assert "withdrawn and holds no budget" in str(error)
+    assert open_ids(outdir) == []
+    worker.stay_queued = False
+
+    report = sim.run_sim(str(path), artifacts_dir=str(outdir))
+
+    first, second = worker.creates
+    assert second["job_id"] != first["job_id"]
+    assert report["errored"] == 0
+    assert worker.requests[first["job_id"]].document["state"] == "cancelled"
+
+
 def test_a_recorded_cancel_is_not_yet_a_release(worker, tmp_path):
     worker.stay_queued = True
     outdir = tmp_path / "out"

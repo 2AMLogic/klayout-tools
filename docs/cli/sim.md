@@ -9246,7 +9246,16 @@ not repeated.
 
 **Not served yet.** These are refused by name on `batch-service`: deck-list
 and command-list requests, `--resume`, `--attach`, `--submit-only`,
-`--reuse-matching` and `batch.capacity: "on-demand"`. `--resume` is refused
+`--reuse-matching` and `batch.capacity: "on-demand"`.
+
+**As a host default.** `$KLT_SIM_BACKEND=batch-service` is a preference, as
+`$KLT_SIM_BACKEND=batch` is. A one-corner run and a deck or command list with
+one entry stay on this host, and `--wait-for-capacity` on such a run is ignored
+with a note. A longer deck or command list is refused by name, and the message
+says to pass `--backend local` to run it here. `klt place-and-route` reads the
+same variable and does not go through the launch service, so under this host
+default it runs on this host, whatever the number of corners; pass
+`--backend batch` on a host that can still launch directly. `--resume` is refused
 however the backend was selected: with `$KLT_SIM_BACKEND` too, it does not run
 the grid on this host instead. `--shard` and `--units`
 run one slice on a local backend, so they are refused here as they are on

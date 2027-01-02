@@ -11,4 +11,7 @@
   `batch_binding_issue_not_found`. Settings are `$KLT_BATCH_SERVICE_URL` and
   `$KLT_BATCH_SERVICE_KEY_FILE`. `batch` is unchanged. Deck-list and
   command-list requests, `--resume`, `--attach` and `--submit-only` are not
-  served by the new backend yet. See docs/cli/sim.md "Batch service backend".
+  served by the new backend yet. As a `$KLT_SIM_BACKEND` host default it
+  keeps one-unit runs and one-entry deck or command lists on the host, and
+  `klt place-and-route` runs on the host under it. See docs/cli/sim.md
+  "Batch service backend".

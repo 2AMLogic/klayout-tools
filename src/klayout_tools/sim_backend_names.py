@@ -51,7 +51,9 @@ def refuse_unknown_backend(
 
     ``list_kind`` names a deck-list or command-list request: those do not go
     through the launch service yet, so ``batch-service`` is refused for one
-    by name instead of running it some other way."""
+    by name instead of running it some other way. Callers ask after the
+    host-default yield, so a one-entry list the host default only preferred
+    to send away runs on this host; a longer one is told how to."""
     if backend not in SUPPORTED_BACKENDS:
         source = f" (from ${BACKEND_ENV})" if from_host_default else ""
         raise SimError(
@@ -59,8 +61,14 @@ def refuse_unknown_backend(
             f"(supported: {', '.join(SUPPORTED_BACKENDS)})"
         )
     if list_kind is not None and backend == BATCH_SERVICE:
+        here = (
+            f" (selected by ${BACKEND_ENV}; pass --backend local to run this "
+            "one on this host)"
+            if from_host_default
+            else ""
+        )
         raise SimError(
             f"backend 'batch-service' does not run {list_kind} requests yet; "
-            "only corner requests go through the launch service",
+            f"only corner requests go through the launch service{here}",
             code=UNSUPPORTED_CODE,
         )
