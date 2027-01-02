@@ -456,11 +456,13 @@ def collect(
             capacity_wait=capacity_wait,
         )
     else:
-        with tempfile.TemporaryDirectory(prefix="klt-batch-outputs-") as collected:
-            with sim_batch_transport.collecting_outputs(
+        with (
+            tempfile.TemporaryDirectory(prefix="klt-batch-outputs-") as collected,
+            sim_batch_transport.collecting_outputs(
                 job_id, status.get("state"), shard_map or job_id
-            ):
-                sim_batch.collect_outputs(config, job_id, collected)
+            ),
+        ):
+            sim_batch.collect_outputs(config, job_id, collected)
             timestamps.client_collected_at = sim_batch._utc_now()
             report = read_report(collected)
             sim_decks_resume.stamp_units(units, collected, grading)

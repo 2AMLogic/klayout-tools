@@ -106,6 +106,7 @@ from .remote_launcher import (
 from .sim_batch_capacity import CapacityWait, CapacityWaitLedger, capacity_wait_field
 from .sim_batch_capacity import _capacity_backoff_s as _capacity_backoff_s
 from .sim_batch_capacity_watch import _CapacityWatch, launch_single_job, refusal_reason
+from .sim_batch_collect_budget import collect_timeout_s
 from .sim_batch_destination import provision_script_path, resolve_batch_destination
 from .sim_batch_failure import (
     BATCH_JOB_FAILED_CODE as BATCH_JOB_FAILED_CODE,
@@ -1329,8 +1330,7 @@ def collect_outputs(
     runner: remote_transport.CommandRunner | None = None,
     reused: Iterable[os.PathLike[str]] = (),
 ) -> str:
-    """Download the job's ``outputs/`` to ``local_dir``, excluding ``reused`` files.
-    Record the directory in the ledger for runner identity (#11686) and return it."""
+    """Download ``outputs/`` minus ``reused``; ledger (#11686) and return the path."""
     run = runner if runner is not None else _run_subprocess
     os.makedirs(local_dir, exist_ok=True)
     outputs_uri = f"{job_uri(config, job_id)}/outputs/"
@@ -1341,7 +1341,7 @@ def collect_outputs(
             *("s3", "cp", outputs_uri, local_dir, "--recursive", "--only-show-errors"),
             *exclude_filters(reused),
         ),
-        _BATCH_AWS_TIMEOUT_S,
+        collect_timeout_s(config, job_id, run),
         "aws s3 cp (outputs)",
         classify=partial(
             sim_batch_transport.missing_output_code,
