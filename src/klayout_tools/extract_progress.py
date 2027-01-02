@@ -57,8 +57,8 @@ _Count = tuple[int, int, str]
 _Stage = tuple[str, float, _Count | None, str | None]
 # Object counts of what a stage works on, by unit, known as it opens.
 _Sizes = dict[str, int] | None
-# Opening a stage saves the enclosing snapshot and its accumulated child time.
-_Saved = tuple[_Stage | None, float]
+# Opening a stage saves the enclosing snapshot, its child seconds and its sizes.
+_Saved = tuple[_Stage | None, float, _Sizes]
 
 
 class StageTimer:
@@ -87,6 +87,7 @@ class StageTimer:
         #: seconds were :meth:`credit`ed to that stage (issue #11432).
         self.credited: dict[str, dict[str, Any]] = {}
         self._current: _Stage | None = None
+        self._sizes: _Sizes = None  # Changes only with `_current`, under `_lock`.
         # Wall seconds already credited to stages nested inside the open one;
         # subtracted on close so a parent reports exclusive time (issue #5716).
         self._child_seconds = 0.0
@@ -139,12 +140,11 @@ class StageTimer:
             return None
         name, started, count, phase = current
         now = time.monotonic()
-        detail = self._detail
+        sizes = ", ".join(f"{n} {unit}" for unit, n in (self._sizes or {}).items())
+        about = "".join(f" -- {text}" for text in (sizes, self._detail) if text)
         return (
-            f"{name} still running "
-            f"({now - started:.0f}s in stage, "
-            f"{now - self._t0:.0f}s total){self._count_suffix(count, phase)}"
-            f"{'' if detail is None else f' -- {detail}'}"
+            f"{name} still running ({now - started:.0f}s in stage, "
+            f"{now - self._t0:.0f}s total){self._count_suffix(count, phase)}{about}"
         )
 
     def _heartbeat(self, stop: threading.Event) -> None:
@@ -224,9 +224,7 @@ class StageTimer:
                 self._stall.stop()
                 self._stall = None
 
-    def _publish(
-        self, message: dict[str, Any], *, closing: bool = False, sizes: _Sizes = None
-    ) -> None:
+    def _publish(self, message: dict[str, Any], *, closing: bool = False) -> None:
         # The compare reporter may be on a different thread. Serialize pipe
         # writes with retirement without taking the stage/output lock.
         with self._stall_lock:
@@ -235,8 +233,12 @@ class StageTimer:
             ):
                 self._stall.stop()
                 self._stall = None
-        if "current" in message and (observe := stage_observer.get()) is not None:
-            observe(message["current"], sizes)
+
+    def _publish_stage(self, *, closing: bool = False) -> None:
+        # One message, so no reader has a stage without its sizes.
+        self._publish({"current": self._current, "sizes": self._sizes}, closing=closing)
+        if (observe := stage_observer.get()) is not None:
+            observe(self._current, self._sizes)
 
     def note_reported(self) -> None:
         """Restart the fallback heartbeat's silence interval."""
@@ -247,21 +249,20 @@ class StageTimer:
         self, name: str, note: str | None, count: _Count | None, sizes: _Sizes = None
     ) -> _Saved:
         with self._lock:
-            saved = (self._current, self._child_seconds)
+            saved = (self._current, self._child_seconds, self._sizes)
             self._current = (name, time.monotonic(), count, None)
+            self._sizes = sizes
             self._child_seconds = 0.0
             # Before the `started` line: its reader can signal the supervisor
             # at once, which must know this stage by then (issue #12536).
-            self._publish({"current": self._current}, sizes=sizes)
-            if sizes is not None:
-                self.stage_detail(", ".join(f"{n} {k}" for k, n in sizes.items()))
+            self._publish_stage()
             if self._narrate_stages:
                 suffix = f" -- {note}" if note else ""
                 self._emit(f"{name} started ({self._elapsed():.0f}s total){suffix}")
         return saved
 
     def _close(self, saved: _Saved) -> None:
-        previous, previous_child = saved
+        previous, previous_child, previous_sizes = saved
         with self._lock:
             assert self._current is not None
             name, started, count, phase = self._current
@@ -271,8 +272,9 @@ class StageTimer:
             exclusive = max(took - self._child_seconds, 0.0)
             self._stages[name] = self._stages.get(name, 0.0) + exclusive
             self._current = previous
+            self._sizes = previous_sizes
             self._child_seconds = previous_child + took
-            self._publish({"current": self._current}, closing=self._narrate_stages)
+            self._publish_stage(closing=self._narrate_stages)
             if self._narrate_stages:
                 self._emit(
                     f"{name} finished in {took:.1f}s ({self._elapsed():.0f}s total)"
@@ -289,7 +291,7 @@ class StageTimer:
         sizes: _Sizes = None,
     ) -> Iterator[None]:
         """Open a nested stage, optionally with an initial progress count, or
-        with ``sizes`` as its :meth:`stage_detail`, which the caller clears."""
+        with the ``sizes`` its heartbeat lines carry until it closes."""
         # Each context owns its own cursor. An advance inside this context
         # cannot close an enclosing advanced stage, even with the same name.
         cursor_at_entry = self._cursor

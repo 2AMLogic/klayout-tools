@@ -14,9 +14,9 @@ its size before it starts: the devices, nets and subcircuit instances summed
 over every circuit, and the number of circuits. Most of such a step is one
 native call that holds the interpreter lock, during which nothing in this
 process can count, so the numbers are the ones the step started with. The
-stage opens with them: they ride its heartbeat, and a process that supervises
-this one learns the step and its counts together, before the step's
-``started`` line.
+stage keeps them from its opening to its close: every heartbeat of the step
+carries them, and a process that supervises this one learns the step and its
+counts together, before the step's ``started`` line.
 """
 
 from __future__ import annotations
@@ -64,10 +64,7 @@ def counted_step(name: str, netlist: kdb.Netlist) -> Iterator[None]:
         yield
         return
     with timer.stage(name, sizes=netlist_counts(netlist)):
-        try:
-            yield
-        finally:
-            timer.stage_detail(None)
+        yield
 
 
 def finish_netlist(

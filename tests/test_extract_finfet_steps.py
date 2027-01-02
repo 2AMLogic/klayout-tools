@@ -16,6 +16,7 @@ import io
 import json
 import re
 import sys
+import threading
 
 import klayout.db as kdb
 import pytest
@@ -257,6 +258,80 @@ def test_a_heartbeat_has_the_counts_from_the_started_line_on():
     (beat,) = beats
     assert beat.startswith("netlist_cleanup still running")
     assert _COUNTS.search(beat).groups() == ("0", "0", "0", "0")
+
+
+def _one_net_netlist() -> kdb.Netlist:
+    netlist = kdb.Netlist()
+    top = kdb.Circuit()
+    top.name = "TOP"
+    netlist.add(top)
+    top.create_net("vdd")
+    return netlist
+
+
+def test_a_heartbeat_read_as_the_step_closes_still_has_the_counts():
+    """The heartbeat holds the stage lock and has chosen the step; the block
+    ends before it reads the rest of the line."""
+    reading, closing = threading.Event(), threading.Event()
+
+    class AtClose(StageTimer):
+        def _heartbeat_line(self):
+            if self._current is not None:
+                reading.set()
+                assert closing.wait(5)
+            return super()._heartbeat_line()
+
+        def _close(self, saved):
+            closing.set()
+            super()._close(saved)
+
+    stream = io.StringIO()
+    timer = AtClose(progress="heartbeat", stream=stream, heartbeat_s=0.05)
+    with active_timer(timer), counted_step("netlist_cleanup", _one_net_netlist()):
+        assert reading.wait(5)
+
+    lines = stream.getvalue().splitlines()
+    assert lines
+    for line in lines:
+        assert _COUNTS.search(line).groups() == ("0", "1", "1", "0"), line
+
+
+def test_the_forked_heartbeat_gets_a_step_and_its_counts_in_one_message():
+    """Every stage message holds both, and no other message touches either."""
+    sent = []
+    timer = StageTimer(progress="heartbeat", stream=io.StringIO())
+    timer._publish = lambda message, *, closing=False: sent.append(message)
+    with active_timer(timer), timer.stage("device_extraction"):
+        with counted_step("netlist_cleanup", _one_net_netlist()):
+            with timer.stage("inner"):
+                pass
+
+    counts = {"devices": 0, "nets": 1, "circuits": 1, "subcircuits": 0}
+    assert [(m["current"] and m["current"][0], m["sizes"]) for m in sent] == [
+        ("device_extraction", None),
+        ("netlist_cleanup", counts),
+        ("inner", None),
+        # A stage nested in the step hands the step's counts back.
+        ("netlist_cleanup", counts),
+        ("device_extraction", None),
+        (None, None),
+    ]
+
+
+@posix_only
+def test_the_forked_heartbeat_drops_the_counts_with_their_step(capfd):
+    """A held stage after a counted step is not reported with its counts."""
+    with active_timer(_Fast(progress="heartbeat")) as timer:
+        with counted_step("netlist_cleanup", _one_net_netlist()):
+            ctypes.PyDLL(None).usleep(1_300_000)
+        with timer.stage("netlist_write"):
+            ctypes.PyDLL(None).usleep(1_300_000)
+    lines = capfd.readouterr().err.splitlines()
+
+    beats = _beats(lines, "netlist_cleanup")
+    assert beats and all(_COUNTS.search(line) for line in beats)
+    after = _beats(lines, "netlist_write")
+    assert after and not any("devices" in line for line in after)
 
 
 def test_a_step_without_a_timer_is_a_plain_block_that_counts_nothing():

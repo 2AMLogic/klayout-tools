@@ -101,6 +101,7 @@ class _Beat:
     def update(self, message: dict[str, Any]) -> None:
         if "current" in message:
             self.timer._current = message["current"]
+            self.timer._sizes = message.get("sizes")
         elif "count" in message:
             if self.timer._current is not None:
                 name, started = self.timer._current[:2]
