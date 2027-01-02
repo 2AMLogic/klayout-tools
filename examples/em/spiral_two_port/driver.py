@@ -10,11 +10,9 @@ runs the whole `klt mom` pipeline (`run_mom`) at each preset's mesh and
 writes the per-frequency two-port quantities, the sweep summary and the
 run parameters to `results.json`.
 
-The comparison with an independent solver (geode-fem) that #10061's
-acceptance asks for is the follow-up PR; `compare.py` of
-`examples/em/substrate_eddy` is its pattern. Until it lands, the recorded
-values are the model's own output, cross-checked against the closed-form
-limits of `native/mom/src/two_port/tests/`.
+The values here are the model's own output. `compare.py` in this directory
+compares the model with an independent solver (geode-fem) and records the
+result in `comparison.json`.
 
 ```bash
 uv run --extra dev --group mom python examples/em/spiral_two_port/driver.py \

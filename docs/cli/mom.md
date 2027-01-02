@@ -1216,6 +1216,18 @@ the `examples/em/substrate_eddy` wafer: finite S-parameters, an interior Q
 maximum and a first reactance crossing, each bracketed; the refusals; the
 Touchstone comments); numbers in `docs/design/mom-validation.md`.
 
+**Accuracy against a full-wave FEM.** Both solvers drive the two-turn benchmark
+spiral at (-30, -30) µm and ground its (0, 0) µm terminal. On the recorded
+mesh study, `klt mom` puts the self-resonant frequency 8.4% below geode-fem
+over the ground plane and 8.2% below it over the conductive wafer. Distributing
+the shunt along the path reduces this difference. The Q peak is 7.4% high over
+the ground plane and 2.9% high over the wafer. Its frequency is respectively
+8.2% low and 4.5% high. The lumped shunt and the omission of conductor
+current crowding partly offset one another in Q.
+See the [comparison and numerical error estimates](../design/mom-validation.md#the-independent-solver-comparison-of-the-two-port-result),
+the [shunt finding](https://github.com/2AMLogic/klayout-tools/issues/11946)
+and the [loss finding](https://github.com/2AMLogic/klayout-tools/issues/12006).
+
 ### Worked example: two-wire transmission line
 
 A rectangular loop — the same 4x4 µm, 60 µm-apart two-wire geometry as the
