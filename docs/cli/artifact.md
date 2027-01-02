@@ -224,10 +224,31 @@ three fields and no `attempts`. If the client receives the status but reading
 the error body fails, it still uses that status to decide whether to retry.
 The code and request ID are then `null`.
 
+### A failed broker request identifies the input
+
+If the broker refuses a PUT URL, keeps rate-limiting the request or cannot
+be reached, stderr and JSON `error.message` give the entry name and full
+SHA-256 before the broker diagnostic. An empty name falls back to the input
+path in the message. This applies to both the initial request and the fresh
+request after a store `403`.
+
+In `--format json`, the schema-v1 `error` includes `name` (the entry name),
+`path` (the file argument exactly as supplied) and `sha256`. For example,
+`--name-prefix p --name-root in ./in/f2.txt` gives `name` of `p/f2.txt` and
+`path` of `./in/f2.txt`. A failed presign supplies no `key`.
+
+- `broker_refused` retains `broker_status`, `broker_error` and `broker_message`.
+- `broker_rate_limited` retains those fields plus `attempts` and, when the
+  broker supplied a retry delay, `retry_after_s`.
+- `broker_unreachable` has no broker response fields.
+
+`put` exits `1` with empty stdout. Earlier files stay stored, later files
+receive no requests and the manifest stays untouched.
+
 ### A rejected upload names its object
 
-One `put` can send dozens of files, so a rejection from `put` says which
-object it was for. The message is `NAME (key KEY, sha256 SHA): ` followed by
+When the store rejects the upload, the error also names the object key.
+The message is `NAME (key KEY, sha256 SHA): ` followed by
 the store's answer, for example:
 
 ```
