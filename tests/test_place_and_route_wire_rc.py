@@ -311,6 +311,32 @@ def test_fit_is_not_a_request_field():
         _validate_library({"layer_rc": {}}, "sg13g2_stdcell")
 
 
+def test_only_the_route_stage_drops_its_own_routes_before_estimating(
+    tmp_path, monkeypatch
+):
+    """Issue #12633: the route session estimates from the saved guides, as the
+    corner sweep's fresh session does. The sweep holds no routes to drop."""
+    request_path = _setup_success_env(tmp_path, monkeypatch)
+    _stub_openroad_success(monkeypatch)
+    _stub_merge_def_to_gds(monkeypatch)
+    place_and_route.run_place_and_route(request_path)
+
+    drop = "read_global_route_segments /dev/null"
+    route_script = _stage_script(request_path, "route")
+    route = _script_lines(route_script)
+    dropped = route.index(drop)
+    assert route.count(drop) == 1
+    assert route[dropped + 1] == "estimate_parasitics -global_routing"
+    # After the last routing step, before the numbers it has to reach.
+    guides = next(i for i, x in enumerate(route) if x.startswith("write_guides "))
+    assert guides < dropped < route.index("report_worst_slack_metric -setup")
+    others = [_stage_script(request_path, stage) for stage in ("place", "cts")]
+    directory = os.path.dirname(route_script)
+    others += glob.glob(os.path.join(directory, "pnr_gcd_route_corner*.tcl"))
+    assert len(others) > 2
+    assert not any(drop in _script_lines(path) for path in others)
+
+
 def test_eco_and_timing_model_sessions_use_the_fit():
     library = _validate_library(None, "sg13g2_stdcell")
     io_spec = {"layer_v": "Metal2"}
